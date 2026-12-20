@@ -23,11 +23,23 @@ pub enum BinderTransport {
 }
 
 impl BinderTransport {
-    /// Probe `/dev/binder`, `/dev/anr-binder`, `/dev/hwbinder`, without simulating a service.
+    /// Probe `/dev/anr-binder`, `/dev/binder`, `/dev/hwbinder`, and `/dev/binderfs/*`
+    /// verifying `open()` readability without simulating a service.
     pub fn probe() -> Self {
-        for candidate in ["/dev/anr-binder", "/dev/binder", "/dev/hwbinder"] {
+        Self::probe_candidates(&[
+            "/dev/anr-binder",
+            "/dev/binder",
+            "/dev/hwbinder",
+            "/dev/binderfs/binder",
+            "/dev/binderfs/hwbinder",
+            "/dev/binderfs/vndbinder",
+        ])
+    }
+
+    fn probe_candidates(candidates: &[&str]) -> Self {
+        for candidate in candidates {
             let path = Path::new(candidate);
-            if path.exists() {
+            if std::fs::File::open(path).is_ok() {
                 return Self::KernelBinder {
                     device_path: path.to_path_buf(),
                 };
@@ -53,5 +65,49 @@ impl BinderTransport {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_candidates_returns_unavailable_for_missing_paths() {
+        let transport = BinderTransport::probe_candidates(&[
+            "/dev/anr-nonexistent-binder-1",
+            "/dev/anr-nonexistent-binder-2",
+        ]);
+        assert_eq!(transport, BinderTransport::Unavailable);
+        assert!(!transport.is_kernel_backed());
+    }
+
+    #[test]
+    fn probe_candidates_requires_readable_file() {
+        let transport = BinderTransport::probe_candidates(&["/dev/null"]);
+        assert_eq!(
+            transport,
+            BinderTransport::KernelBinder {
+                device_path: PathBuf::from("/dev/null"),
+            }
+        );
+        assert!(transport.is_kernel_backed());
+    }
+
+    #[test]
+    fn mock_binder_handles_transactions_in_tests_only() {
+        let mut transport = BinderTransport::UserspaceMockBinder {
+            transactions_handled: 0,
+        };
+        assert!(!transport.is_kernel_backed());
+        let reply = transport
+            .transact(&BinderTransaction {
+                handle: 1,
+                code: 2,
+                payload: vec![1, 2, 3],
+            })
+            .expect("mock binder should succeed");
+        assert_eq!(reply.status_code, 0);
+        assert_eq!(reply.payload, vec![1, 2, 3]);
     }
 }

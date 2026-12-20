@@ -354,9 +354,11 @@ pub fn run_in_userns_with_timeout(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCapabilities {
     pub binderfs_listed: bool,
+    pub binderfs_control_present: bool,
     pub overlayfs_listed: bool,
     pub binder_device: bool,
     pub ashmem_device: bool,
+    pub memfd_available: bool,
     pub render_node: bool,
     pub kvm_device: bool,
     pub userns_available: bool,
@@ -375,7 +377,7 @@ impl HostCapabilities {
         if !self.binder_device {
             blockers.push("/dev/binder device missing");
         }
-        if !self.ashmem_device {
+        if !self.ashmem_device && !self.memfd_available {
             blockers.push("/dev/ashmem device missing");
         }
         if !self.render_node {
@@ -392,6 +394,21 @@ impl HostCapabilities {
     }
 }
 
+fn probe_memfd_available() -> bool {
+    let fd = unsafe {
+        libc::memfd_create(
+            b"anr-probe\0".as_ptr() as *const libc::c_char,
+            libc::MFD_CLOEXEC,
+        )
+    };
+    if fd >= 0 {
+        unsafe { libc::close(fd) };
+        true
+    } else {
+        false
+    }
+}
+
 /// Probes the current Linux host for ANR local Android container prerequisites.
 /// Never starts or attaches to an external runtime, emulator, or device.
 pub fn probe_host_capabilities() -> HostCapabilities {
@@ -403,11 +420,18 @@ pub fn probe_host_capabilities() -> HostCapabilities {
             .unwrap_or(false)
     };
     let binderfs_listed = has_fs("binder");
+    let binderfs_control_present = Path::new("/dev/binderfs/binder-control").exists();
     let overlayfs_listed = has_fs("overlay");
-    let binder_device = Path::new("/dev/binder").exists()
-        || Path::new("/dev/binderfs/binder").exists()
-        || Path::new("/dev/binderfs/binder-control").exists();
+    let binder_device = [
+        "/dev/binder",
+        "/dev/binderfs/binder",
+        "/dev/binderfs/hwbinder",
+        "/dev/binderfs/vndbinder",
+    ]
+    .iter()
+    .any(|p| Path::new(p).exists());
     let ashmem_device = Path::new("/dev/ashmem").exists();
+    let memfd_available = probe_memfd_available();
     let render_node = std::fs::read_dir("/dev/dri")
         .map(|entries| {
             entries
@@ -427,9 +451,11 @@ pub fn probe_host_capabilities() -> HostCapabilities {
 
     HostCapabilities {
         binderfs_listed,
+        binderfs_control_present,
         overlayfs_listed,
         binder_device,
         ashmem_device,
+        memfd_available,
         render_node,
         kvm_device,
         userns_available,
@@ -444,9 +470,11 @@ mod tests {
     fn host_capabilities_reports_missing_prerequisites() {
         let caps = HostCapabilities {
             binderfs_listed: false,
+            binderfs_control_present: false,
             overlayfs_listed: true,
             binder_device: false,
             ashmem_device: false,
+            memfd_available: false,
             render_node: false,
             kvm_device: false,
             userns_available: true,
@@ -461,17 +489,58 @@ mod tests {
     }
 
     #[test]
-    fn host_capabilities_ready_when_all_container_reqs_present() {
+    fn host_capabilities_memfd_satisfies_ashmem_requirement() {
         let caps = HostCapabilities {
             binderfs_listed: true,
+            binderfs_control_present: true,
             overlayfs_listed: true,
             binder_device: true,
-            ashmem_device: true,
+            ashmem_device: false,
+            memfd_available: true,
             render_node: true,
             kvm_device: false,
             userns_available: true,
         };
         assert!(caps.can_boot_container());
         assert!(caps.container_blockers().is_empty());
+    }
+
+    #[test]
+    fn host_capabilities_binder_control_alone_does_not_satisfy_binder_device() {
+        let caps = HostCapabilities {
+            binderfs_listed: true,
+            binderfs_control_present: true,
+            overlayfs_listed: true,
+            binder_device: false,
+            ashmem_device: false,
+            memfd_available: true,
+            render_node: true,
+            kvm_device: false,
+            userns_available: true,
+        };
+        assert!(!caps.can_boot_container());
+        assert_eq!(caps.container_blockers(), vec!["/dev/binder device missing"]);
+    }
+
+    #[test]
+    fn host_capabilities_ready_when_all_container_reqs_present() {
+        let caps = HostCapabilities {
+            binderfs_listed: true,
+            binderfs_control_present: true,
+            overlayfs_listed: true,
+            binder_device: true,
+            ashmem_device: true,
+            memfd_available: true,
+            render_node: true,
+            kvm_device: false,
+            userns_available: true,
+        };
+        assert!(caps.can_boot_container());
+        assert!(caps.container_blockers().is_empty());
+    }
+
+    #[test]
+    fn probe_memfd_available_succeeds_on_linux() {
+        assert!(probe_memfd_available());
     }
 }

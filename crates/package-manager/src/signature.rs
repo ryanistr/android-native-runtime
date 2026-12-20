@@ -39,8 +39,15 @@ pub fn extract_apk_signature(apk_bytes: &[u8]) -> Result<ApkSignatureInfo, Packa
         .arg(path).env("LC_ALL","C").output()
         .map_err(|e|PackageError::PolicyViolation(format!("apksigner unavailable ({e})")))?;
     let report = String::from_utf8_lossy(&out.stdout);
-    let mut digests = report.lines().filter_map(|line|line.strip_prefix("Signer #")?.split_once(" certificate SHA-256 digest: "));
-    if let Some(("1",digest)) = digests.next() {
+    let mut digests = report.lines().filter_map(|line| {
+        if let Some(rest) = line.strip_prefix("Signer #") {
+            let (id, digest) = rest.split_once(" certificate SHA-256 digest: ")?;
+            return (id == "1").then_some(digest).or(Some(""));
+        }
+        let (prefix, digest) = line.split_once(" certificate SHA-256 digest: ")?;
+        (prefix.ends_with("Signer:") || prefix.ends_with("Signer")).then_some(digest)
+    });
+    if let Some(digest) = digests.next() {
         if out.status.success() && digests.next().is_none() && digest.len()==64 && digest.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Ok(ApkSignatureInfo{sig_sha256:digest.to_ascii_lowercase(),source:"apksigner".into(),verified:true});
         }

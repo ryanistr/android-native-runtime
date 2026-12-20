@@ -1,0 +1,133 @@
+# Headless Android 13+ (x86_64) Trim Manifest (F-60 / ADR-0008)
+# Clean-room policy: open-source AOSP / LineageOS only.
+# NO proprietary Google binaries (GMS/Play Store), NO credentials, NO GPL-3.0 code.
+# Validate reachability before removing any candidate via:
+#   python3 scripts/audit_image.py module-info.json --keep <root> --candidate <pkg>
+# Note: Only remove items AFTER measured framework validation in a live guest.
+
+[SOURCE]
+distribution=AOSP_or_LineageOS
+android_api_min=33
+android_version_min=13
+arch=x86_64
+proprietary_gms=forbidden
+gpl3_code=forbidden
+credentials=forbidden
+
+[REMOVE_CANDIDATES]
+# Launcher, home screen, and wallpaper
+com.android.launcher3
+Launcher3
+Launcher3QuickStep
+com.android.wallpaper
+com.android.wallpaper.livepicker
+LiveWallpapersPicker
+WallpaperBackup
+WallpaperCropper
+
+# Boot animation
+bootanimation
+bootanimation.zip
+
+# Unused telephony (non-cellular gaming desktop target)
+com.android.dialer
+Dialer
+com.android.mms
+MmsService
+com.android.cellbroadcastreceiver
+CellBroadcastReceiver
+com.android.stk
+Stk
+com.android.providers.telephony
+TeleService
+Telecom
+rild
+
+# Unnecessary SystemUI components (retain auth/permission dialogs)
+SystemUIGoogle
+# NOTE: Review SystemUI sub-components carefully before trimming;
+# keep dialog hosts required for permissions and credential prompts.
+
+# Stock bloat apps
+com.android.gallery3d
+Gallery2
+com.android.music
+Music
+com.android.calendar
+Calendar
+com.android.deskclock
+DeskClock
+com.android.calculator2
+ExactCalculator
+com.android.email
+Email
+com.android.camera2
+Camera2
+com.android.contacts
+Contacts
+com.android.soundrecorder
+SoundRecorder
+com.android.browser
+Browser2
+QuickSearchBox
+PrintSpooler
+BasicDreams
+PhotoTable
+EasterEgg
+
+[RETAIN_REQUIRED]
+# Core userspace & boot
+init
+bionic
+libc
+libm
+libdl
+libstdc++
+art
+libart
+app_process
+zygote
+zygote64
+system_server
+servicemanager
+hwservicemanager
+vndservicemanager
+binder
+
+# Core Android framework services
+AMS
+ActivityManagerService
+PMS
+PackageManagerService
+WMS
+WindowManagerService
+SurfaceFlinger
+surfaceflinger
+
+# Security, keys, permissions, and dialogs
+keystore
+keystore2
+PermissionController
+com.android.permissioncontroller
+com.android.documentsui
+auth_dialogs
+permission_dialogs
+
+# WebView & runtime libraries
+webview
+WebViewStub
+libwebviewchromium
+
+# Networking, audio, input, and storage
+netd
+wificond
+audioserver
+audioflinger
+inputflinger
+vold
+storaged
+adbd_optional_diag
+
+# Native bridge interface (authorized/clean-room host hook; no proprietary translator bundled)
+libnativebridge
+nativebridge

@@ -1,0 +1,179 @@
+# Clean-room GitHub Actions workflow TEMPLATE for building and trimming
+# headless Android 13+ (x86_64) system/vendor images (F-60 / ADR-0008).
+#
+# STATUS: Template only — located under docs/image-builder/, not active in
+# .github/workflows/. Copy to .github/workflows/ only on a dedicated runner
+# with sufficient disk/RAM for AOSP/LineageOS builds.
+#
+# POLICY:
+# - Source: open-source AOSP / LineageOS Android 13+ (x86_64) only.
+# - NO proprietary Google binaries (GMS/Play Store), NO credentials, NO GPL-3.0 code.
+# - Output: read-only system.img & vendor.img (erofs or squashfs) + SHA256SUMS
+#   + manifest.json compatible with anr-cli / images.rs (active.json / last_good.json).
+# - Note: Current developer transport (`anr runtime stage`) in docs/PROVISIONING.md
+#   validates raw ext4 images until erofs/squashfs support lands in images.rs.
+
+name: Build Headless Android 13+ (x86_64) Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_manifest_url:
+        description: "Open-source AOSP or LineageOS manifest URL (no proprietary GMS)"
+        required: true
+        type: string
+        default: "https://android.googlesource.com/platform/manifest"
+      source_branch:
+        description: "Android 13+ branch or tag (e.g. android-13.0.0_r83)"
+        required: true
+        type: string
+        default: "android-13.0.0_r83"
+      fs_format:
+        description: "Read-only image filesystem format"
+        required: true
+        type: choice
+        options:
+          - erofs
+          - squashfs
+        default: erofs
+      dry_run:
+        description: "Validate trim manifest and emit plan only (skip full AOSP build)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  TARGET_ARCH: x86_64
+  TRIM_MANIFEST: docs/image-builder/trim-manifest.txt
+  OUT_DIR: out/headless-image
+
+jobs:
+  build-and-trim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Policy gate — forbid proprietary GMS and credentials
+        run: |
+          set -euo pipefail
+          case "${{ inputs.source_manifest_url }}" in
+            *opengapps*|*nikgapps*|*mindthegapps*|*bitgapps*)
+              echo "ERROR: Proprietary GMS source rejected by clean-room policy." >&2
+              exit 3
+              ;;
+          esac
+          test -f "${TRIM_MANIFEST}"
+          grep -q "proprietary_gms=forbidden" "${TRIM_MANIFEST}"
+          grep -q "gpl3_code=forbidden" "${TRIM_MANIFEST}"
+          grep -q "credentials=forbidden" "${TRIM_MANIFEST}"
+
+      - name: Install build and image tools
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl erofs-utils flex \
+            git jq libncurses-dev libssl-dev lz4 python3 \
+            squashfs-tools unzip zip
+
+      - name: Sync open-source AOSP/LineageOS tree (placeholder)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          echo "TODO(runner): Configure dedicated large-disk runner before running repo sync."
+          echo "Source: ${{ inputs.source_manifest_url }} @ ${{ inputs.source_branch }}"
+          echo "Target arch: ${TARGET_ARCH}"
+          exit 1
+
+      - name: Audit trim manifest reachability
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # Expected input produced by the Android build: module-info.json
+          # Uses scripts/audit_image.py to verify no [REMOVE_CANDIDATES] are
+          # statically reachable from [RETAIN_REQUIRED].
+          if [ -f "${OUT_DIR}/module-info.json" ]; then
+            echo "Running conservative reachability check via scripts/audit_image.py"
+            python3 - <<'PY'
+          import pathlib, subprocess, sys
+          keep, cand, section = [], [], None
+          for raw in pathlib.Path("docs/image-builder/trim-manifest.txt").read_text().splitlines():
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if line.startswith("[") and line.endswith("]"):
+                  section = line
+                  continue
+              if section == "[RETAIN_REQUIRED]":
+                  keep.append(line)
+              elif section == "[REMOVE_CANDIDATES]":
+                  cand.append(line)
+          cmd = ["python3", "scripts/audit_image.py", "out/headless-image/module-info.json"]
+          for k in keep:
+              cmd += ["--keep", k]
+          for c in cand:
+              cmd += ["--candidate", c]
+          sys.exit(subprocess.call(cmd))
+          PY
+          fi
+
+      - name: Package read-only images (erofs / squashfs)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${OUT_DIR}"
+          FS_FORMAT="${{ inputs.fs_format }}"
+          # Expects staged rootfs trees at ${OUT_DIR}/rootfs/{system,vendor}
+          if [ "${FS_FORMAT}" = "erofs" ]; then
+            mkfs.erofs -zlz4hc,9 "${OUT_DIR}/system.img" "${OUT_DIR}/rootfs/system"
+            mkfs.erofs -zlz4hc,9 "${OUT_DIR}/vendor.img" "${OUT_DIR}/rootfs/vendor"
+          else
+            mksquashfs "${OUT_DIR}/rootfs/system" "${OUT_DIR}/system.img" -comp zstd -noappend
+            mksquashfs "${OUT_DIR}/rootfs/vendor" "${OUT_DIR}/vendor.img" -comp zstd -noappend
+          fi
+
+      - name: Generate SHA256SUMS and manifest.json
+        run: |
+          set -euo pipefail
+          mkdir -p "${OUT_DIR}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry-run mode: generating placeholder schema report only."
+            jq -n \
+              --arg arch "${TARGET_ARCH}" \
+              --arg fs "${{ inputs.fs_format }}" \
+              --arg branch "${{ inputs.source_branch }}" \
+              '{format:1,arch:$arch,fs_format:$fs,source_branch:$branch,dry_run:true,system_sha256:"DRY_RUN",vendor_sha256:"DRY_RUN"}' \
+              > "${OUT_DIR}/manifest.json"
+            sha256sum "${TRIM_MANIFEST}" "${OUT_DIR}/manifest.json" > "${OUT_DIR}/SHA256SUMS"
+          else
+            SYS_SHA=$(sha256sum "${OUT_DIR}/system.img" | awk '{print $1}')
+            VND_SHA=$(sha256sum "${OUT_DIR}/vendor.img" | awk '{print $1}')
+            # Matches docs/PROVISIONING.md / images.rs schema (format=1, arch, system_sha256, vendor_sha256)
+            # Ready for anr-cli staging and active.json / last_good.json promotion after live validation.
+            jq -n \
+              --arg arch "${TARGET_ARCH}" \
+              --arg sys "${SYS_SHA}" \
+              --arg vnd "${VND_SHA}" \
+              '{format:1,arch:$arch,system_sha256:$sys,vendor_sha256:$vnd}' \
+              > "${OUT_DIR}/manifest.json"
+            (cd "${OUT_DIR}" && sha256sum system.img vendor.img manifest.json > SHA256SUMS)
+          fi
+
+      - name: Upload image artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-android-${{ inputs.fs_format }}-x86_64
+          path: |
+            out/headless-image/system.img
+            out/headless-image/vendor.img
+            out/headless-image/manifest.json
+            out/headless-image/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 14

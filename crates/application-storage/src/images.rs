@@ -1,5 +1,5 @@
 //! Stage a pinned pair without mounting or executing either image.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -10,6 +10,16 @@ use std::{
 pub const BOOT_BLOCKER: &str =
     "ANR has no local Android boot backend yet. Staging images cannot start Android.";
 
+pub const ACTIVE_POINTER: &str = "active.json";
+pub const LAST_GOOD_POINTER: &str = "last_good.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationPointer {
+    pub id: String,
+    pub activated: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -17,6 +27,178 @@ struct Manifest {
     arch: String,
     system_sha256: String,
     vendor_sha256: String,
+}
+
+fn read_pointer(root: &Path, name: &str) -> io::Result<Option<GenerationPointer>> {
+    directory(root)?;
+    let path = root.join(name);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    regular(&path)?.take(4097).read_to_end(&mut data)?;
+    require(data.len() <= 4096, "oversized generation pointer")?;
+    let pointer: GenerationPointer = serde_json::from_slice(&data)?;
+    digest(&pointer.id)?;
+    Ok(Some(pointer))
+}
+
+fn write_pointer(root: &Path, name: &str, pointer: &GenerationPointer) -> io::Result<()> {
+    digest(&pointer.id)?;
+    fs::create_dir_all(root)?;
+    directory(root)?;
+    let data = serde_json::to_vec(pointer)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    tmp.write_all(&data)?;
+    tmp.as_file().sync_all()?;
+    let target = root.join(name);
+    tmp.persist(&target).map_err(|e| e.error)?;
+    File::open(root)?.sync_all()
+}
+
+pub fn read_active(root: &Path) -> io::Result<Option<GenerationPointer>> {
+    read_pointer(root, ACTIVE_POINTER)
+}
+
+pub fn read_last_good(root: &Path) -> io::Result<Option<GenerationPointer>> {
+    read_pointer(root, LAST_GOOD_POINTER)
+}
+
+/// Atomically point `active.json` at a verified staged image pair.
+/// Keeps `activated: false` until live health probes pass.
+pub fn set_active(root: &Path, id: &str) -> io::Result<GenerationPointer> {
+    verify(root, id)?;
+    if let Some(current) = read_active(root)? {
+        if current.activated && current.id != id {
+            write_pointer(root, LAST_GOOD_POINTER, &current)?;
+        }
+    }
+    let pointer = GenerationPointer {
+        id: id.to_string(),
+        activated: false,
+    };
+    write_pointer(root, ACTIVE_POINTER, &pointer)?;
+    Ok(pointer)
+}
+
+/// Record that live health probes passed for the active generation.
+pub fn mark_active_healthy(root: &Path, id: &str) -> io::Result<GenerationPointer> {
+    verify(root, id)?;
+    let current = read_active(root)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no active generation"))?;
+    require(current.id == id, "active generation id mismatch")?;
+    let healthy = GenerationPointer {
+        id: id.to_string(),
+        activated: true,
+    };
+    write_pointer(root, ACTIVE_POINTER, &healthy)?;
+    write_pointer(root, LAST_GOOD_POINTER, &healthy)?;
+    Ok(healthy)
+}
+
+/// Atomically roll `active.json` back to `last_good.json`, keeping `activated: false`
+/// until live health probes pass on the restored generation.
+pub fn rollback(root: &Path) -> io::Result<GenerationPointer> {
+    let last_good = read_last_good(root)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no last_good generation"))?;
+    verify(root, &last_good.id)?;
+    let restored = GenerationPointer {
+        id: last_good.id,
+        activated: false,
+    };
+    write_pointer(root, ACTIVE_POINTER, &restored)?;
+    Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_ext_image(path: &Path) -> String {
+        let mut buf = vec![0u8; 4096];
+        // blocks = 1 at offset 1028
+        buf[1028..1032].copy_from_slice(&1u32.to_le_bytes());
+        // log = 0 at offset 1048 (1024-byte blocks)
+        buf[1048..1052].copy_from_slice(&0u32.to_le_bytes());
+        // ext magic 0xEF53 at offset 1080
+        buf[1080..1082].copy_from_slice(&[0x53, 0xef]);
+        fs::write(path, &buf).unwrap();
+        format!("{:x}", Sha256::digest(&buf))
+    }
+
+    fn stage_pair(root: &Path, salt: u8) -> String {
+        let src = tempfile::tempdir().unwrap();
+        let sys_sha = make_ext_image(&src.path().join("system.img"));
+        let mut ven = vec![salt; 4096];
+        ven[1028..1032].copy_from_slice(&1u32.to_le_bytes());
+        ven[1048..1052].copy_from_slice(&0u32.to_le_bytes());
+        ven[1080..1082].copy_from_slice(&[0x53, 0xef]);
+        fs::write(src.path().join("vendor.img"), &ven).unwrap();
+        let ven_sha = format!("{:x}", Sha256::digest(&ven));
+
+        let manifest = serde_json::json!({
+            "format": 1,
+            "arch": "x86_64",
+            "system_sha256": sys_sha,
+            "vendor_sha256": ven_sha,
+        });
+        let data = serde_json::to_vec(&manifest).unwrap();
+        fs::write(src.path().join("manifest.json"), &data).unwrap();
+        let id = format!("{:x}", Sha256::digest(&data));
+        stage(root, src.path(), &id).unwrap();
+        id
+    }
+
+    #[test]
+    fn generation_pointer_stays_unactivated_and_supports_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        assert_eq!(read_active(root).unwrap(), None);
+        assert_eq!(read_last_good(root).unwrap(), None);
+
+        let id1 = stage_pair(root, 1);
+        let id2 = stage_pair(root, 2);
+
+        // Initial activation keeps activated: false
+        let p1 = set_active(root, &id1).unwrap();
+        assert_eq!(p1, GenerationPointer { id: id1.clone(), activated: false });
+        assert_eq!(read_active(root).unwrap(), Some(p1));
+        assert_eq!(read_last_good(root).unwrap(), None);
+
+        // Mark healthy promotes both active and last_good
+        let h1 = mark_active_healthy(root, &id1).unwrap();
+        assert_eq!(h1, GenerationPointer { id: id1.clone(), activated: true });
+        assert_eq!(read_last_good(root).unwrap(), Some(h1.clone()));
+
+        // Switching to id2 preserves id1 in last_good and keeps id2 unactivated
+        let p2 = set_active(root, &id2).unwrap();
+        assert_eq!(p2, GenerationPointer { id: id2.clone(), activated: false });
+        assert_eq!(read_last_good(root).unwrap(), Some(h1));
+
+        // Rollback restores id1 with activated: false
+        let rb = rollback(root).unwrap();
+        assert_eq!(rb, GenerationPointer { id: id1.clone(), activated: false });
+        assert_eq!(read_active(root).unwrap(), Some(rb));
+    }
+
+    #[test]
+    fn rollback_without_last_good_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = rollback(dir.path()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn mark_active_healthy_rejects_mismatched_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id1 = stage_pair(root, 1);
+        let id2 = stage_pair(root, 2);
+        set_active(root, &id1).unwrap();
+        let err = mark_active_healthy(root, &id2).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 fn require(ok: bool, msg: &str) -> io::Result<()> {

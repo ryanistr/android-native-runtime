@@ -1,3 +1,4 @@
+pub mod container;
 pub mod distribution;
 pub mod exit_codes;
 pub mod lifecycle;
