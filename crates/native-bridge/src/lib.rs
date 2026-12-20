@@ -46,12 +46,14 @@ mod tests {
 
     #[test]
     fn binder_transport_probes_and_transacts() {
-        let mut transport = BinderTransport::probe();
-        let reply = transport.transact(&BinderTransaction {
+        let request = BinderTransaction {
             handle: 1,
             code: 42,
             payload: b"ping".to_vec(),
-        });
+        };
+        assert!(BinderTransport::probe().transact(&request).is_err());
+        let mut transport=BinderTransport::UserspaceMockBinder{transactions_handled:0};
+        let reply=transport.transact(&request).unwrap();
         assert_eq!(reply.status_code, 0);
         assert_eq!(reply.payload, b"ping");
     }

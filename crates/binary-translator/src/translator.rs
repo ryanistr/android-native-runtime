@@ -9,6 +9,8 @@ use translation_cache::{
 
 #[derive(Debug, Error)]
 pub enum TranslatorError {
+    #[error("unsupported translation: {0}")]
+    Unsupported(String),
     #[error("invalid translator configuration: {0}")]
     InvalidConfig(String),
     #[error("ELF parse error: {0}")]
@@ -66,29 +68,30 @@ impl TranslatorConfig {
 pub struct JitBaselineEngine;
 
 impl JitBaselineEngine {
-    pub fn lower_block(block: &IrBlock) -> Vec<u8> {
-        let mut out = Vec::with_capacity(block.instructions.len() * 8);
-        for insn in &block.instructions {
-            emit_x86_64_op(&insn.op, &mut out);
-        }
-        out
-    }
+    pub fn lower_block(block:&IrBlock)->Result<Vec<u8>,TranslatorError>{lower_leaf(block,false)}
+}
+pub struct AotPassEngine;
+impl AotPassEngine{
+    pub fn optimize_and_lower(block:&IrBlock)->Result<Vec<u8>,TranslatorError>{lower_leaf(block,true)}
 }
 
-/// Ahead-of-time optimization & lowering engine: strips `NOP`s and lowers IR to x86-64 bytes.
-pub struct AotPassEngine;
-
-impl AotPassEngine {
-    pub fn optimize_and_lower(block: &IrBlock) -> Vec<u8> {
-        let mut out = Vec::with_capacity(block.instructions.len() * 6);
-        for insn in &block.instructions {
-            if matches!(insn.op, IrOp::Nop) {
-                continue;
+// Private leaf ABI: X0 lives in RAX on entry and return. Never emit a host
+// syscall, unresolved branch or a guess at the guest's memory mapping.
+fn lower_leaf(block:&IrBlock,strip_nops:bool)->Result<Vec<u8>,TranslatorError>{
+    let mut out=Vec::new();
+    for (i,insn) in block.instructions.iter().enumerate(){
+        match &insn.op {
+            IrOp::Nop=>if !strip_nops{out.push(0x90)},
+            IrOp::MovImm{rd:0,imm}=>{out.extend([0x48,0xb8]);out.extend(imm.to_le_bytes());}
+            IrOp::AddImm{rd:0,rn:0,imm}|IrOp::SubImm{rd:0,rn:0,imm}=>{
+                let n=i32::try_from(*imm).map_err(|_|TranslatorError::Unsupported("immediate overflow".into()))?;
+                out.extend([0x48,if matches!(insn.op,IrOp::AddImm{..}){0x05}else{0x2d}]);out.extend(n.to_le_bytes());
             }
-            emit_x86_64_op(&insn.op, &mut out);
+            IrOp::Ret{rn:30} if i+1==block.instructions.len()=>{out.push(0xc3);return Ok(out);}
+            op=>return Err(TranslatorError::Unsupported(format!("{op:?}"))),
         }
-        out
     }
+    Err(TranslatorError::Unsupported("missing final RET X30".into()))
 }
 
 /// Abstraction over `qemu-aarch64` / `qemu-aarch64-static` user-mode fallback backend.
@@ -109,66 +112,6 @@ impl QemuUserBackend {
 
     pub fn is_available(&self) -> bool {
         self.binary_path.is_some()
-    }
-}
-
-fn emit_x86_64_op(op: &IrOp, out: &mut Vec<u8>) {
-    match op {
-        IrOp::Nop => out.push(0x90), // nop
-        IrOp::MovImm { rd: _, imm } => {
-            // mov rax, imm64 (REX.W + B8+rd + imm64)
-            out.extend_from_slice(&[0x48, 0xB8]);
-            out.extend_from_slice(&imm.to_le_bytes());
-        }
-        IrOp::AddImm { rd: _, rn: _, imm } => {
-            // add rax, imm32 (48 05 imm32)
-            out.extend_from_slice(&[0x48, 0x05]);
-            out.extend_from_slice(&(*imm as u32).to_le_bytes());
-        }
-        IrOp::AddReg { .. } => {
-            // add rax, rcx (48 01 C8)
-            out.extend_from_slice(&[0x48, 0x01, 0xC8]);
-        }
-        IrOp::SubImm { rd: _, rn: _, imm } => {
-            // sub rax, imm32 (48 2D imm32)
-            out.extend_from_slice(&[0x48, 0x2D]);
-            out.extend_from_slice(&(*imm as u32).to_le_bytes());
-        }
-        IrOp::SubReg { .. } => {
-            // sub rax, rcx (48 29 C8)
-            out.extend_from_slice(&[0x48, 0x29, 0xC8]);
-        }
-        IrOp::MulReg { .. } => {
-            // imul rax, rcx (48 0F AF C1)
-            out.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]);
-        }
-        IrOp::LdrUoff { byte_offset, .. } => {
-            // mov rax, [rcx + disp32] (48 8B 81 disp32)
-            out.extend_from_slice(&[0x48, 0x8B, 0x81]);
-            out.extend_from_slice(&(*byte_offset as u32).to_le_bytes());
-        }
-        IrOp::StrUoff { byte_offset, .. } => {
-            // mov [rcx + disp32], rax (48 89 81 disp32)
-            out.extend_from_slice(&[0x48, 0x89, 0x81]);
-            out.extend_from_slice(&(*byte_offset as u32).to_le_bytes());
-        }
-        IrOp::Branch { link, .. } => {
-            if *link {
-                // call rel32 (E8 00 00 00 00)
-                out.extend_from_slice(&[0xE8, 0x00, 0x00, 0x00, 0x00]);
-            } else {
-                // jmp rel32 (E9 00 00 00 00)
-                out.extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
-            }
-        }
-        IrOp::Svc { .. } => {
-            // syscall (0F 05)
-            out.extend_from_slice(&[0x0F, 0x05]);
-        }
-        IrOp::Ret { .. } => {
-            // ret (C3)
-            out.push(0xC3);
-        }
     }
 }
 
@@ -213,7 +156,7 @@ impl HybridTranslator {
             "arm64-v8a",
             self.config.backend,
         )
-        .with_translator_version(&self.config.translator_version);
+        .with_translator_version(format!("leaf-v2:x86_64:baseline:{:?}",self.config));
         let cache_key = key_params.derive_key()?;
 
         if let Some(cached) = cache.get(&key_params)? {
@@ -230,12 +173,9 @@ impl HybridTranslator {
 
         let ir_block = decode_arm64_block(parsed.code_va, &parsed.code_bytes)?;
         let x86_64_bytes = match self.config.backend {
-            TranslationBackend::DynamicJit => JitBaselineEngine::lower_block(&ir_block),
-            TranslationBackend::HybridAot => AotPassEngine::optimize_and_lower(&ir_block),
-            TranslationBackend::QemuUser => {
-                // Record IR-lowered stub bytes when QEMU user mode is selected in cacheable form.
-                JitBaselineEngine::lower_block(&ir_block)
-            }
+            TranslationBackend::DynamicJit => JitBaselineEngine::lower_block(&ir_block)?,
+            TranslationBackend::HybridAot => AotPassEngine::optimize_and_lower(&ir_block)?,
+            TranslationBackend::QemuUser=>return Err(TranslatorError::Unsupported("QEMU execution cannot produce a translated block".into())),
         };
 
         cache.put(&key_params, &x86_64_bytes)?;

@@ -85,8 +85,12 @@ mod tests {
         assert_eq!(cpu.x[3], 42);
         assert_eq!(cpu.syscalls, vec![0]);
 
-        let jit_bytes = JitBaselineEngine::lower_block(&block);
-        let aot_bytes = AotPassEngine::optimize_and_lower(&block);
+        assert!(JitBaselineEngine::lower_block(&block).is_err());
+        assert!(AotPassEngine::optimize_and_lower(&block).is_err());
+        let leaf=decode_arm64_block(0x1000,&[&code[..4],&code[28..]].concat()).unwrap();
+        let jit_bytes = JitBaselineEngine::lower_block(&leaf).unwrap();
+        let aot_bytes = AotPassEngine::optimize_and_lower(&leaf).unwrap();
+        assert_eq!(jit_bytes,vec![0x48,0xb8,10,0,0,0,0,0,0,0,0xc3]);
         assert!(!jit_bytes.is_empty());
         assert_eq!(jit_bytes.last(), Some(&0xC3));
         assert_eq!(aot_bytes.last(), Some(&0xC3));
