@@ -1,0 +1,347 @@
+use runtime_core::exit_codes::ExitCode;
+use runtime_core::lifecycle::{BootState, LifecycleConfig, LifecycleManager};
+use runtime_core::overlayfs::{
+    detect_best_backend, execute_ephemeral_userns_overlay_test, OverlayBackend, OverlaySpec,
+};
+use runtime_core::policy::{
+    AntiCheatPolicyGate, AppArmorProfileSpec, PolicyAction, RUNTIME_SU_SELINUX_CONTEXT,
+};
+use runtime_core::proto::{
+    decode_line, encode_line, host_socket_path, AppInstallRequest, AppLaunchRequest,
+    AppListRequest, AppUpdateRequest, DiagReportRequest, JsonRpcRequest, JsonRpcResponse,
+    ModuleInstallRequest, ModuleListRequest, ModuleRemoveRequest, ModuleToggleRequest,
+    ProfileListRequest, ProfileSwitchRequest, RpcId, RpcMethod, RuntimeStatusRequest,
+    SnapshotCreateRequest, SnapshotRollbackRequest, SuAuthorizeRequest, CONTAINER_SOCKET_PATH,
+};
+use runtime_core::sandbox::{
+    apply_no_new_privs, drop_bounding_capabilities, install_seccomp_filter, run_in_userns,
+    SandboxConfig, BLOCKED_SYSCALLS_X86_64, DROP_CAPABILITIES,
+};
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+#[test]
+fn exit_codes_match_contract() {
+    assert_eq!(ExitCode::Success.as_i32(), 0);
+    assert_eq!(ExitCode::ValidationError.as_i32(), 2);
+    assert_eq!(ExitCode::PolicyViolation.as_i32(), 3);
+    assert_eq!(ExitCode::DependencyOrCollision.as_i32(), 4);
+    assert_eq!(ExitCode::BootFailure.as_i32(), 5);
+    assert_eq!(ExitCode::IpcUnreachable.as_i32(), 6);
+}
+
+#[test]
+fn json_rpc_roundtrip_all_15_methods() {
+    assert_eq!(CONTAINER_SOCKET_PATH, "/dev/anr/rootsvc.sock");
+    assert!(host_socket_path().ends_with("rootsvc.sock"));
+
+    let cases: Vec<(RpcMethod, serde_json::Value)> = vec![
+        (
+            RpcMethod::SuAuthorize,
+            serde_json::to_value(SuAuthorizeRequest {
+                profile_id: "rooted".into(),
+                package_name: "com.example.tool".into(),
+                uid: 10123,
+                command: "/system/bin/id".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::RuntimeStatus,
+            serde_json::to_value(RuntimeStatusRequest {
+                profile_id: Some("default".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::ModuleList,
+            serde_json::to_value(ModuleListRequest {
+                profile_id: "rooted".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::ModuleInstall,
+            serde_json::to_value(ModuleInstallRequest {
+                profile_id: "rooted".into(),
+                zip_path: "/tmp/mod.zip".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::ModuleToggle,
+            serde_json::to_value(ModuleToggleRequest {
+                profile_id: "rooted".into(),
+                module_id: "busybox-ndk".into(),
+                enabled: true,
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::ModuleRemove,
+            serde_json::to_value(ModuleRemoveRequest {
+                profile_id: "rooted".into(),
+                module_id: "busybox-ndk".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::ProfileList,
+            serde_json::to_value(ProfileListRequest {}).unwrap(),
+        ),
+        (
+            RpcMethod::ProfileSwitch,
+            serde_json::to_value(ProfileSwitchRequest {
+                profile_id: "rooted".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::SnapshotCreate,
+            serde_json::to_value(SnapshotCreateRequest {
+                profile_id: "rooted".into(),
+                kind: "manual".into(),
+                notes: Some("before test".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::SnapshotRollback,
+            serde_json::to_value(SnapshotRollbackRequest {
+                snapshot_id: "snap-1".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::AppInstall,
+            serde_json::to_value(AppInstallRequest {
+                profile_id: "default".into(),
+                apk_paths: vec!["/tmp/base.apk".into()],
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::AppUpdate,
+            serde_json::to_value(AppUpdateRequest {
+                profile_id: "default".into(),
+                apk_paths: vec!["/tmp/base_v2.apk".into()],
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::AppLaunch,
+            serde_json::to_value(AppLaunchRequest {
+                profile_id: "default".into(),
+                package_name: "com.HoYoverse.hkrpgoversea".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::AppList,
+            serde_json::to_value(AppListRequest {
+                profile_id: Some("default".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            RpcMethod::DiagReport,
+            serde_json::to_value(DiagReportRequest {
+                profile_id: Some("default".into()),
+            })
+            .unwrap(),
+        ),
+    ];
+
+    assert_eq!(cases.len(), RpcMethod::ALL.len());
+
+    for (idx, (method, params)) in cases.into_iter().enumerate() {
+        let req = JsonRpcRequest::new(RpcId::Number(idx as i64 + 1), method, params);
+        let line = encode_line(&req).unwrap();
+        assert!(line.ends_with('\n'));
+        let decoded: JsonRpcRequest = decode_line(&line).unwrap();
+        assert_eq!(decoded.parsed_method().unwrap(), method);
+        assert_eq!(decoded, req);
+
+        let resp = JsonRpcResponse::ok(RpcId::Number(idx as i64 + 1), serde_json::json!({"ok": true}));
+        let resp_line = encode_line(&resp).unwrap();
+        let decoded_resp: JsonRpcResponse = decode_line(&resp_line).unwrap();
+        assert_eq!(decoded_resp, resp);
+    }
+}
+
+#[test]
+fn sandbox_userns_maps_uid_zero() {
+    let cfg = SandboxConfig::default();
+    let out = run_in_userns("id", &["-u"], &cfg).expect("run_in_userns failed");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(uid, "0");
+}
+
+#[test]
+fn sandbox_fork_enforces_no_new_privs_cap_drop_and_seccomp_bpf() {
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+
+    if pid == 0 {
+        // Child process: enter user namespace so we have CAP_SETPCAP to drop bounding caps,
+        // apply PR_SET_NO_NEW_PRIVS, drop dangerous capabilities, and install seccomp-bpf.
+        let unshare_rc = unsafe { libc::unshare(libc::CLONE_NEWUSER) };
+        if unshare_rc != 0 {
+            unsafe { libc::_exit(10) };
+        }
+        if apply_no_new_privs().is_err() {
+            unsafe { libc::_exit(11) };
+        }
+        if drop_bounding_capabilities(&DROP_CAPABILITIES).is_err() {
+            unsafe { libc::_exit(12) };
+        }
+        // Verify CAP_SYS_MODULE (16) is dropped from bounding set
+        let cap_present = unsafe { libc::prctl(libc::PR_CAPBSET_READ, 16, 0, 0, 0) };
+        if cap_present != 0 {
+            unsafe { libc::_exit(13) };
+        }
+        if install_seccomp_filter(&BLOCKED_SYSCALLS_X86_64).is_err() {
+            unsafe { libc::_exit(14) };
+        }
+
+        // Verify bpf() syscall is blocked with EPERM
+        let bpf_rc = unsafe { libc::syscall(libc::SYS_bpf, 0, 0, 0) };
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if bpf_rc != -1 || err != Some(libc::EPERM) {
+            unsafe { libc::_exit(15) };
+        }
+
+        // Normal syscall (getpid) still works
+        let my_pid = unsafe { libc::getpid() };
+        if my_pid <= 0 {
+            unsafe { libc::_exit(16) };
+        }
+        unsafe { libc::_exit(0) };
+    } else {
+        let mut status: libc::c_int = 0;
+        let wait_rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(wait_rc, pid);
+        assert!(libc::WIFEXITED(status), "child did not exit normally");
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "child sandbox verification failed with code {}",
+            libc::WEXITSTATUS(status)
+        );
+    }
+}
+
+#[test]
+fn overlayfs_validation_and_userns_mount() {
+    let invalid_empty = OverlaySpec {
+        lowerdirs: vec![],
+        upperdir: PathBuf::from("/tmp/u"),
+        workdir: PathBuf::from("/tmp/w"),
+        merged: PathBuf::from("/tmp/m"),
+        backend: OverlayBackend::UserNsTmpfsOverlay,
+    };
+    assert!(invalid_empty.validate().is_err());
+
+    let invalid_traversal = OverlaySpec {
+        lowerdirs: vec![PathBuf::from("/tmp/../etc")],
+        upperdir: PathBuf::from("/tmp/u"),
+        workdir: PathBuf::from("/tmp/w"),
+        merged: PathBuf::from("/tmp/m"),
+        backend: OverlayBackend::UserNsTmpfsOverlay,
+    };
+    assert!(invalid_traversal.validate().is_err());
+
+    let valid = OverlaySpec {
+        lowerdirs: vec![PathBuf::from("/tmp/l1"), PathBuf::from("/tmp/l2")],
+        upperdir: PathBuf::from("/tmp/u"),
+        workdir: PathBuf::from("/tmp/w"),
+        merged: PathBuf::from("/tmp/m"),
+        backend: detect_best_backend(),
+    };
+    assert_eq!(
+        valid.mount_options_string().unwrap(),
+        "lowerdir=/tmp/l1:/tmp/l2,upperdir=/tmp/u,workdir=/tmp/w"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let res = execute_ephemeral_userns_overlay_test(
+        tmp.path(),
+        "base.txt",
+        "immutable-base",
+        "overlay.txt",
+        "systemless-write",
+    )
+    .expect("ephemeral userns overlay mount failed");
+
+    assert_eq!(res.lower_read_content, "immutable-base");
+    assert_eq!(res.upper_written_content, "systemless-write");
+    assert!(res.lower_untouched);
+}
+
+#[test]
+fn lifecycle_normal_boot_and_safe_mode_trigger() {
+    let mut mgr = LifecycleManager::new(LifecycleConfig {
+        boot_timeout_secs: 45,
+        max_boot_failures: 2,
+    });
+
+    assert_eq!(mgr.state(), &BootState::Stopped);
+    mgr.start_boot().unwrap();
+    assert_eq!(mgr.state(), &BootState::StartingInit);
+    mgr.mark_zygote_ready().unwrap();
+    assert_eq!(mgr.state(), &BootState::ZygoteReady);
+    mgr.mark_boot_completed().unwrap();
+    assert_eq!(mgr.state(), &BootState::BootCompleted);
+
+    mgr.begin_shutdown().unwrap();
+    assert_eq!(mgr.state(), &BootState::ShuttingDown);
+    mgr.finish_shutdown().unwrap();
+    assert_eq!(mgr.state(), &BootState::Stopped);
+
+    // Trigger crash loop / timeout -> SafeMode
+    mgr.start_boot().unwrap();
+    let s1 = mgr.record_boot_timeout();
+    assert!(matches!(s1, BootState::Failed(_)));
+    assert!(!mgr.is_safe_mode());
+
+    mgr.start_boot().unwrap();
+    let s2 = mgr.record_boot_failure("zygote crashed");
+    assert_eq!(s2, BootState::SafeMode);
+    assert!(mgr.is_safe_mode());
+    assert!(mgr.overlays_disabled());
+    assert!(mgr.root_disabled());
+
+    mgr.reset_safe_mode();
+    assert_eq!(mgr.state(), &BootState::Stopped);
+    assert!(!mgr.overlays_disabled());
+    assert!(!mgr.root_disabled());
+}
+
+#[test]
+fn policy_gate_blocks_spoofing_and_anticheat_bypass() {
+    assert_eq!(RUNTIME_SU_SELINUX_CONTEXT, "u:r:runtime_su:s0");
+
+    let aa = AppArmorProfileSpec::new("anr-container", PathBuf::from("/var/lib/anr"));
+    let rendered = aa.render_profile();
+    assert!(rendered.contains("profile anr-container"));
+    assert!(rendered.contains("deny capability sys_module"));
+
+    assert!(AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedDiagnostic).is_ok());
+    assert!(AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedRootOp).is_ok());
+
+    for forbidden in [
+        PolicyAction::IntegritySpoof,
+        PolicyAction::AttestationFabrication,
+        PolicyAction::AntiCheatBypass,
+        PolicyAction::DrmBypass,
+        PolicyAction::SignatureModification,
+    ] {
+        let err = AntiCheatPolicyGate::evaluate(forbidden).unwrap_err();
+        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
+    }
+}

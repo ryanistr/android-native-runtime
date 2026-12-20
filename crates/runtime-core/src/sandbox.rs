@@ -1,0 +1,221 @@
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Output};
+use thiserror::Error;
+
+/// Linux capabilities dropped at container boundary (F-18).
+pub const DROP_CAPABILITIES: [i32; 5] = [
+    16, // CAP_SYS_MODULE
+    17, // CAP_SYS_RAWIO
+    22, // CAP_SYS_BOOT
+    33, // CAP_MAC_ADMIN
+    12, // CAP_NET_ADMIN
+];
+
+/// x86_64 syscalls blocked via seccomp-bpf (F-19).
+pub const BLOCKED_SYSCALLS_X86_64: [i64; 5] = [
+    libc::SYS_init_module,
+    libc::SYS_finit_module,
+    libc::SYS_kexec_load,
+    libc::SYS_pivot_root,
+    libc::SYS_bpf,
+];
+
+const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+const BPF_LD: u16 = 0x00;
+const BPF_W: u16 = 0x00;
+const BPF_ABS: u16 = 0x20;
+const BPF_JMP: u16 = 0x05;
+const BPF_JEQ: u16 = 0x10;
+const BPF_K: u16 = 0x00;
+const BPF_RET: u16 = 0x06;
+
+const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+
+#[derive(Debug, Error)]
+pub enum SandboxError {
+    #[error("syscall {op} failed: {source}")]
+    Syscall {
+        op: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("command execution failed: {0}")]
+    Command(#[from] std::io::Error),
+    #[error("too many blocked syscalls for BPF filter")]
+    FilterTooLarge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxConfig {
+    pub enable_userns: bool,
+    pub enable_mountns: bool,
+    pub no_new_privs: bool,
+    pub drop_caps: Vec<i32>,
+    pub blocked_syscalls: Vec<i64>,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            enable_userns: true,
+            enable_mountns: true,
+            no_new_privs: true,
+            drop_caps: DROP_CAPABILITIES.to_vec(),
+            blocked_syscalls: BLOCKED_SYSCALLS_X86_64.to_vec(),
+        }
+    }
+}
+
+/// Enforces `PR_SET_NO_NEW_PRIVS` on the current process (F-17).
+pub fn apply_no_new_privs() -> Result<(), SandboxError> {
+    let rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    if rc != 0 {
+        return Err(SandboxError::Syscall {
+            op: "prctl(PR_SET_NO_NEW_PRIVS)",
+            source: std::io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+/// Drops the specified capabilities from the bounding set via `PR_CAPBSET_DROP` (F-18).
+/// Note: requires `CAP_SETPCAP` (automatically present inside a new user namespace).
+pub fn drop_bounding_capabilities(caps: &[i32]) -> Result<(), SandboxError> {
+    for &cap in caps {
+        let present = unsafe { libc::prctl(libc::PR_CAPBSET_READ, cap as libc::c_ulong, 0, 0, 0) };
+        if present < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINVAL) {
+                continue;
+            }
+            return Err(SandboxError::Syscall {
+                op: "prctl(PR_CAPBSET_READ)",
+                source: err,
+            });
+        }
+        if present == 1 {
+            let rc = unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0) };
+            if rc != 0 {
+                return Err(SandboxError::Syscall {
+                    op: "prctl(PR_CAPBSET_DROP)",
+                    source: std::io::Error::last_os_error(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+const fn bpf_stmt(code: u16, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+const fn bpf_jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+    libc::sock_filter { code, jt, jf, k }
+}
+
+/// Builds a classic BPF seccomp filter blocking `blocked_syscalls` with `EPERM` on `x86_64`.
+pub fn build_seccomp_bpf(blocked_syscalls: &[i64]) -> Result<Vec<libc::sock_filter>, SandboxError> {
+    if blocked_syscalls.len() > 100 {
+        return Err(SandboxError::FilterTooLarge);
+    }
+
+    let mut filter = Vec::with_capacity(5 + blocked_syscalls.len() * 2);
+    // Load seccomp_data.arch (offset 4)
+    filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4));
+    // Verify AUDIT_ARCH_X86_64
+    filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
+    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
+    // Load seccomp_data.nr (offset 0)
+    filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
+
+    let deny_ret = SECCOMP_RET_ERRNO | (libc::EPERM as u32 & 0x0000_ffff);
+    for &nr in blocked_syscalls {
+        filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
+        filter.push(bpf_stmt(BPF_RET | BPF_K, deny_ret));
+    }
+
+    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    Ok(filter)
+}
+
+/// Installs a seccomp-bpf filter on the current process (`PR_SET_SECCOMP`, `SECCOMP_MODE_FILTER`).
+/// Caller must ensure `PR_SET_NO_NEW_PRIVS` is already set.
+pub fn install_seccomp_filter(blocked_syscalls: &[i64]) -> Result<(), SandboxError> {
+    let mut filter = build_seccomp_bpf(blocked_syscalls)?;
+    let prog = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &prog as *const libc::sock_fprog,
+            0,
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(SandboxError::Syscall {
+            op: "prctl(PR_SET_SECCOMP)",
+            source: std::io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+/// Runs a command inside an isolated user/mount namespace (`unshare -Umr`) when enabled,
+/// and applies `PR_SET_NO_NEW_PRIVS` and seccomp-bpf in the child before `exec`.
+pub fn run_in_userns(
+    program: &str,
+    args: &[&str],
+    config: &SandboxConfig,
+) -> Result<Output, SandboxError> {
+    let mut cmd = if config.enable_userns || config.enable_mountns {
+        let mut flags = String::from("-");
+        if config.enable_userns {
+            flags.push_str("Ur");
+        }
+        if config.enable_mountns {
+            flags.push('m');
+        }
+        let mut c = Command::new("/usr/bin/unshare");
+        c.arg(flags).arg("--").arg(program).args(args);
+        c
+    } else {
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    };
+
+    let no_new_privs = config.no_new_privs;
+    let blocked = config.blocked_syscalls.clone();
+
+    unsafe {
+        cmd.pre_exec(move || {
+            if no_new_privs {
+                apply_no_new_privs().map_err(|e| match e {
+                    SandboxError::Syscall { source, .. } => source,
+                    _ => std::io::Error::other(e.to_string()),
+                })?;
+            }
+            if !blocked.is_empty() {
+                install_seccomp_filter(&blocked).map_err(|e| match e {
+                    SandboxError::Syscall { source, .. } => source,
+                    _ => std::io::Error::other(e.to_string()),
+                })?;
+            }
+            Ok(())
+        });
+    }
+
+    Ok(cmd.output()?)
+}
