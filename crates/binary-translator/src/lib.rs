@@ -1,6 +1,7 @@
 pub mod bench;
 pub mod elf;
 pub mod ir;
+pub mod leaf;
 pub mod translator;
 
 pub use bench::{run_deterministic_benchmarks, BenchmarkReport, HostMetadata};
