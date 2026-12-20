@@ -1,0 +1,214 @@
+use application_storage::layout::StorageLayout;
+use application_storage::profile::ProfileKind;
+use launcher::{LauncherState, NavTab};
+use module_engine::zip_extract::crc32;
+use root_manager::policy_store::RootDecision;
+use runtime_core::lifecycle::DaemonState;
+use std::fs;
+use std::thread;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for (name, data) in entries {
+        let local_off = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        let size = data.len() as u32;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        cd.extend_from_slice(&0x031Eu16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&size.to_le_bytes());
+        cd.extend_from_slice(&size.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        cd.extend_from_slice(&local_off.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+
+    let cd_off = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn setup_state() -> (TempDir, LauncherState) {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path().join("anr-data"));
+    let state = LauncherState::open_with_layout(layout).unwrap();
+    (tmp, state)
+}
+
+#[test]
+fn seeds_profiles_and_covers_all_9_tabs() {
+    let (_tmp, state) = setup_state();
+    assert_eq!(NavTab::ALL.len(), 9);
+    assert_eq!(state.active_profile_id(), "default");
+    assert!(!state.root_enabled);
+    assert!(state.profiles.iter().any(|p| p.id == "default"));
+    assert!(state.profiles.iter().any(|p| p.id == "rooted"));
+    assert_eq!(state.daemon.state(), &DaemonState::Stopped);
+}
+
+#[test]
+fn apps_install_launch_shortcut_and_remove() {
+    let (tmp, mut state) = setup_state();
+    let apk_path = tmp.path().join("demo.apk");
+    fs::write(
+        &apk_path,
+        build_stored_zip(&[
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.launcher.test" android:versionCode="1" android:versionName="1.0"/>"#,
+            ),
+            ("lib/arm64-v8a/libdemo.so", b"ELF-DEMO"),
+            ("META-INF/CERT.RSA", b"DEMO-CERT"),
+        ]),
+    )
+    .unwrap();
+
+    state.install_app(&[apk_path]).unwrap();
+    assert_eq!(state.apps.len(), 1);
+    assert_eq!(state.apps[0].package_name, "com.anr.launcher.test");
+
+    state.launch_app("com.anr.launcher.test").unwrap();
+    assert_eq!(state.daemon.state(), &DaemonState::Active);
+
+    // Shortcut generation into temp XDG_DATA_HOME
+    let prev_xdg = std::env::var_os("XDG_DATA_HOME");
+    std::env::set_var("XDG_DATA_HOME", tmp.path().join("xdg"));
+    let desktop = state.generate_desktop_shortcut("com.anr.launcher.test").unwrap();
+    assert!(desktop.is_file());
+    if let Some(v) = prev_xdg {
+        std::env::set_var("XDG_DATA_HOME", v);
+    } else {
+        std::env::remove_var("XDG_DATA_HOME");
+    }
+
+    state.remove_app("com.anr.launcher.test").unwrap();
+    assert!(state.apps.is_empty());
+}
+
+#[test]
+fn runtime_config_root_profiles_modules_and_recovery() {
+    let (tmp, mut state) = setup_state();
+
+    // F-49: save hardware config triggers pending_restart
+    state.hw_cfg.fps_limit = 120;
+    state.hw_cfg.cpu_cores = 6;
+    state.save_hardware_config().unwrap();
+    assert!(state.root_cfg.pending_restart);
+
+    // F-50: default profile rejects enabling root
+    assert!(state.set_root_enabled(true).is_err());
+
+    // F-54: switch to rooted, create/clone/delete custom profile
+    state.switch_profile("rooted").unwrap();
+    assert_eq!(state.active_profile_id(), "rooted");
+    assert!(state.root_enabled);
+
+    state
+        .create_profile("custom-test", "Custom Test", ProfileKind::Custom, true)
+        .unwrap();
+    state
+        .clone_profile("custom-test", "custom-clone", "Custom Clone")
+        .unwrap();
+    state.delete_profile("custom-clone").unwrap();
+
+    // F-52 & F-51: install module ZIP, edit system.prop, toggle, remove
+    let mod_zip = tmp.path().join("mod.zip");
+    fs::write(
+        &mod_zip,
+        build_stored_zip(&[
+            (
+                "module.prop",
+                b"id=demo_mod\nname=Demo Module\nversion=1.0\nversionCode=1\nauthor=ANR\ndescription=Test\n",
+            ),
+            ("system.prop", b"ro.anr.test=1\n"),
+            ("system/etc/demo.conf", b"ok=true\n"),
+        ]),
+    )
+    .unwrap();
+    let rec = state.install_module_zip(&mod_zip).unwrap();
+    assert_eq!(rec.id, "demo_mod");
+    assert!(state.module_resolution_order.is_ok());
+
+    state.load_module_system_prop("demo_mod").unwrap();
+    state.system_prop_editor.push_str("ro.anr.extra=2\n");
+    state.save_module_system_prop().unwrap();
+
+    // F-56: snapshot & rollback
+    let snap = state
+        .create_manual_snapshot(Some("before disable".into()))
+        .unwrap();
+    state.toggle_module("demo_mod", false).unwrap();
+    assert!(!state.modules.iter().find(|m| m.id == "demo_mod").unwrap().enabled);
+
+    state.rollback_snapshot(&snap.id).unwrap();
+    assert!(state.modules.iter().find(|m| m.id == "demo_mod").unwrap().enabled);
+
+    // F-53: root policy & live prompt resolution
+    state
+        .set_root_policy("com.anr.tool", 10042, RootDecision::Prompt)
+        .unwrap();
+    let broker = state.prompt_broker.clone();
+    let handle = thread::spawn(move || {
+        broker
+            .request_and_wait("rooted", "com.anr.tool", 10042, "id", Duration::from_secs(5))
+            .unwrap()
+    });
+    // Wait briefly for pending prompt
+    for _ in 0..50 {
+        if !state.pending_prompts().is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let pending = state.pending_prompts();
+    assert_eq!(pending.len(), 1);
+    state
+        .resolve_prompt(&pending[0], RootDecision::Allow, true)
+        .unwrap();
+    let res = handle.join().unwrap();
+    assert_eq!(res.decision, RootDecision::Allow);
+    assert!(!state.audit_logs.is_empty());
+
+    // F-55: diagnostics report enforces zero spoofing
+    let diag = state.diag_report.as_ref().unwrap();
+    assert!(diag.policy_gate_enforced);
+    assert!(diag.gms.zero_spoofing);
+}
