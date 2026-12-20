@@ -1,0 +1,14 @@
+[package]
+name = "graphics-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Vulkan/GLES Mesa bridge, Gralloc/DMA-BUF specs, Wayland/X11/Xvfb backends, GPU diagnostics, and frame pacing"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+libc.workspace = true

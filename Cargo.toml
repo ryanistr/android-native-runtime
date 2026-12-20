@@ -3,6 +3,11 @@ resolver = "2"
 members = [
     "crates/runtime-core",
     "crates/application-storage",
+    "crates/translation-cache",
+    "crates/binary-translator",
+    "crates/native-bridge",
+    "crates/graphics-bridge",
+    "crates/input-bridge",
 ]
 
 [workspace.package]

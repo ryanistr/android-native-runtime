@@ -1,0 +1,13 @@
+[package]
+name = "input-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone per-app window config, keyboard/mouse/gamepad-to-touch mapping, and FPS limiter"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

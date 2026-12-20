@@ -1,0 +1,21 @@
+[package]
+name = "binary-translator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ELF64 AArch64 parser, ARM64-to-x86-64 hybrid JIT/AOT translator, and reproducible benchmark runner"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+application-storage = { path = "../application-storage" }
+translation-cache = { path = "../translation-cache" }
+graphics-bridge = { path = "../graphics-bridge" }
+input-bridge = { path = "../input-bridge" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+

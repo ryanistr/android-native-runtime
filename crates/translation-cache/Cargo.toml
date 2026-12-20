@@ -1,0 +1,19 @@
+[package]
+name = "translation-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Incremental translation cache and invalidation for ARM64-to-x86-64 translated artifacts"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+application-storage = { path = "../application-storage" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

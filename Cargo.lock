@@ -45,6 +45,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "binary-translator"
+version = "0.1.0"
+dependencies = [
+ "application-storage",
+ "chrono",
+ "graphics-bridge",
+ "input-bridge",
+ "libc",
+ "runtime-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "translation-cache",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -164,6 +181,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphics-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "runtime-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -203,6 +231,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "input-bridge"
+version = "0.1.0"
+dependencies = [
+ "runtime-core",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -255,6 +293,16 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "native-bridge"
+version = "0.1.0"
+dependencies = [
+ "runtime-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "num-traits"
@@ -465,6 +513,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "translation-cache"
+version = "0.1.0"
+dependencies = [
+ "application-storage",
+ "chrono",
+ "runtime-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
