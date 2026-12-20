@@ -11,75 +11,10 @@ impl PackageManager {
         profile: &str,
         package: &str,
     ) -> Result<String, PackageError> {
-        let app = self.get_app(db, layout, package)?.ok_or_else(|| {
-            PackageError::Validation(format!("package '{package}' is not installed"))
-        })?;
-        if app.profile_id != profile && !self.is_shared(db, package, profile)? {
-            return Err(PackageError::PolicyViolation(format!(
-                "package '{package}' belongs to another profile"
-            )));
-        }
-        // adb shell forwards arguments to a remote shell.
-        if !package
-            .split('.')
-            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        {
-            return Err(PackageError::Validation(
-                "invalid Android package name".into(),
-            ));
-        }
-        let target = AndroidUser::load(db, layout, profile)?;
-        let serial = check_guest(&target)?;
+        let (target, mut local) = self.checked_local(db, layout, profile, package)?;
+        verify_guest_apks(&target, package, &mut local)?;
         let user = target.id.to_string();
-        let dir = layout.app_dir(package)?.join("apk");
-        let mut local = Vec::new();
-        for item in fs::read_dir(&dir)? {
-            let path = item?.path();
-            if !path.extension().is_some_and(|ext| ext == "apk") {
-                continue;
-            }
-            let bytes = fs::read(path)?;
-            let parsed = crate::parse_apk_bytes(&bytes)?;
-            if parsed.package_name != package
-                || parsed.sig_sha256 != app.sig_sha256
-                || parsed.version_code != app.version_code
-            {
-                return Err(PackageError::PolicyViolation(
-                    "local APK identity changed".into(),
-                ));
-            }
-            local.push(translation_cache::sha256_hex(&bytes));
-        }
-        if local.is_empty() || !dir.join("base.apk").is_file() {
-            return Err(PackageError::Guest(
-                "import the base APK and installed splits individually before launch".into(),
-            ));
-        }
-        let paths = shell(&serial, &["pm", "path", "--user", &user, package])?;
-        let mut remote = Vec::new();
-        for line in paths.lines() {
-            let path = line
-                .trim()
-                .strip_prefix("package:/")
-                .filter(|p| {
-                    p.ends_with(".apk")
-                        && p.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"/.-_~=+".contains(&b))
-                })
-                .ok_or_else(|| PackageError::Guest("invalid Android package path".into()))?;
-            let hash = shell(&serial, &["sha256sum", &format!("/{path}")])?;
-            remote.push(
-                hash.split_whitespace()
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase(),
-            );
-        }
-        local.sort();
-        remote.sort();
-        if local != remote {
-            return Err(PackageError::Guest("Android APKs differ from the signed local package. Check the installed version and splits.".into()));
-        }
+        let serial = &target.serial;
         let serial = serial.as_str();
         let output = Command::new("timeout")
             .args([
@@ -427,4 +362,142 @@ mod profile_tests {
             1
         );
     }
+}
+
+impl PackageManager {
+    fn checked_local(
+        &self,
+        db: &StateDb,
+        layout: &StorageLayout,
+        profile: &str,
+        package: &str,
+    ) -> Result<(AndroidUser, Vec<String>), PackageError> {
+        let app = self.get_app(db, layout, package)?.ok_or_else(|| {
+            PackageError::Validation(format!("package '{package}' is not installed"))
+        })?;
+        if app.profile_id != profile && !self.is_shared(db, package, profile)? {
+            return Err(PackageError::PolicyViolation(format!(
+                "package '{package}' belongs to another profile"
+            )));
+        }
+        // adb shell forwards arguments to a remote shell.
+        if !package
+            .split('.')
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err(PackageError::Validation(
+                "invalid Android package name".into(),
+            ));
+        }
+        let target = AndroidUser::load(db, layout, profile)?;
+        check_guest(&target)?;
+        let dir = layout.app_dir(package)?.join("apk");
+        let mut local = Vec::new();
+        for item in fs::read_dir(&dir)? {
+            let path = item?.path();
+            if !path.extension().is_some_and(|ext| ext == "apk") {
+                continue;
+            }
+            let bytes = fs::read(path)?;
+            let parsed = crate::parse_apk_bytes(&bytes)?;
+            if parsed.package_name != package
+                || parsed.sig_sha256 != app.sig_sha256
+                || parsed.version_code != app.version_code
+            {
+                return Err(PackageError::PolicyViolation(
+                    "local APK identity changed".into(),
+                ));
+            }
+            local.push(translation_cache::sha256_hex(&bytes));
+        }
+        if local.is_empty() || !dir.join("base.apk").is_file() {
+            return Err(PackageError::Guest(
+                "import the base APK and installed splits individually before launch".into(),
+            ));
+        }
+
+        Ok((target, local))
+    }
+
+    /// Ask PMS to expose an existing guest package to a second user.
+    /// Never copies user data or installs new code on the guest.
+    pub fn enable_shared(
+        &self,
+        db: &StateDb,
+        layout: &StorageLayout,
+        profile: &str,
+        package: &str,
+    ) -> Result<(), PackageError> {
+        let tx = db.conn().unchecked_transaction()?;
+        if !self.is_shared(db, package, profile)? {
+            return Err(PackageError::PolicyViolation(
+                "Choose a shared application first.".into(),
+            ));
+        }
+        let app = self
+            .get_app(db, layout, package)?
+            .ok_or_else(|| PackageError::Validation("Missing package".into()))?;
+        let owner = AndroidUser::load(db, layout, &app.profile_id)?;
+        let (target, mut local) = self.checked_local(db, layout, profile, package)?;
+        if owner.serial != target.serial || owner.id == target.id {
+            return Err(PackageError::PolicyViolation(
+                "Reusing installed code requires two users on the same guest.".into(),
+            ));
+        }
+        verify_guest_apks(&owner, package, &mut local)?;
+        let result = shell(
+            &target.serial,
+            &[
+                "cmd",
+                "package",
+                "install-existing",
+                "--user",
+                &target.id.to_string(),
+                package,
+            ],
+        )?;
+        if result.contains("Error") || result.contains("Failure") {
+            return Err(PackageError::Guest(
+                "Android refused to enable this package".into(),
+            ));
+        }
+        verify_guest_apks(&target, package, &mut local)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn verify_guest_apks(
+    target: &AndroidUser,
+    package: &str,
+    local: &mut [String],
+) -> Result<(), PackageError> {
+    let serial = &target.serial;
+    let user = target.id.to_string();
+    let paths = shell(serial, &["pm", "path", "--user", &user, package])?;
+    let mut remote = Vec::new();
+    for line in paths.lines() {
+        let path = line
+            .trim()
+            .strip_prefix("package:/")
+            .filter(|p| {
+                p.ends_with(".apk")
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/.-_~=+".contains(&b))
+            })
+            .ok_or_else(|| PackageError::Guest("invalid Android package path".into()))?;
+        let hash = shell(serial, &["sha256sum", &format!("/{path}")])?;
+        remote.push(
+            hash.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        );
+    }
+    local.sort();
+    remote.sort();
+    if local != remote.as_slice() {
+        return Err(PackageError::Guest("Android APKs differ from the signed local package. Check the installed version and splits.".into()));
+    }
+    Ok(())
 }

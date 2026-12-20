@@ -101,20 +101,37 @@ fn apps_install_launch_shortcut_and_remove() {
     )
     .unwrap();
 
-    #[path="../../../tests/common/sign.rs"] mod sign;
-    sign::sign(&apk_path,false);
+    #[path = "../../../tests/common/sign.rs"]
+    mod sign;
+    sign::sign(&apk_path, false);
     state.install_app(&[apk_path]).unwrap();
     assert_eq!(state.apps.len(), 1);
     assert_eq!(state.apps[0].package_name, "com.anr.launcher.test");
 
     let error = state.launch_app("com.anr.launcher.test").unwrap_err();
-    assert!(error.to_string().contains("adb-serial"));
+    assert!(
+        matches!(error,launcher::LauncherError::Package(package_manager::PackageError::Guest(ref msg)) if msg=="Choose an Android user in Profiles first.")
+    );
+    // Preserve the existing single-user configuration until a binding is saved.
+    fs::write(
+        state
+            .layout
+            .profile_dir("default")
+            .unwrap()
+            .join("adb-serial"),
+        "legacy-guest",
+    )
+    .unwrap();
+    let legacy = package_manager::AndroidUser::load(&state.db, &state.layout, "default").unwrap();
+    assert_eq!((legacy.serial.as_str(), legacy.id), ("legacy-guest", 0));
     assert!(state.daemon.active_sessions().is_empty());
 
     // Shortcut generation into temp XDG_DATA_HOME
     let prev_xdg = std::env::var_os("XDG_DATA_HOME");
     std::env::set_var("XDG_DATA_HOME", tmp.path().join("xdg"));
-    let desktop = state.generate_desktop_shortcut("com.anr.launcher.test").unwrap();
+    let desktop = state
+        .generate_desktop_shortcut("com.anr.launcher.test")
+        .unwrap();
     assert!(desktop.is_file());
     if let Some(v) = prev_xdg {
         std::env::set_var("XDG_DATA_HOME", v);
@@ -179,10 +196,24 @@ fn runtime_config_root_profiles_modules_and_recovery() {
         .create_manual_snapshot(Some("before disable".into()))
         .unwrap();
     state.toggle_module("demo_mod", false).unwrap();
-    assert!(!state.modules.iter().find(|m| m.id == "demo_mod").unwrap().enabled);
+    assert!(
+        !state
+            .modules
+            .iter()
+            .find(|m| m.id == "demo_mod")
+            .unwrap()
+            .enabled
+    );
 
     state.rollback_snapshot(&snap.id).unwrap();
-    assert!(state.modules.iter().find(|m| m.id == "demo_mod").unwrap().enabled);
+    assert!(
+        state
+            .modules
+            .iter()
+            .find(|m| m.id == "demo_mod")
+            .unwrap()
+            .enabled
+    );
 
     // F-53: root policy & live prompt resolution
     state
@@ -191,7 +222,13 @@ fn runtime_config_root_profiles_modules_and_recovery() {
     let broker = state.prompt_broker.clone();
     let handle = thread::spawn(move || {
         broker
-            .request_and_wait("rooted", "com.anr.tool", 10042, "id", Duration::from_secs(5))
+            .request_and_wait(
+                "rooted",
+                "com.anr.tool",
+                10042,
+                "id",
+                Duration::from_secs(5),
+            )
             .unwrap()
     });
     // Wait briefly for pending prompt
@@ -234,10 +271,13 @@ fn adv_lnch_01_corrupt_files_validation_and_shortcut_safety() {
     assert!(state.save_hardware_config().is_err());
 
     // Corrupt runtime_config.json -> open_with_layout returns clean Err
-    fs::write(layout2.runtime_dir().join("runtime_config.json"), b"{bad-json").unwrap();
+    fs::write(
+        layout2.runtime_dir().join("runtime_config.json"),
+        b"{bad-json",
+    )
+    .unwrap();
     assert!(LauncherState::open_with_layout(layout2).is_err());
 
     // LNCH-02: generate_desktop_shortcut rejects traversal pkg
     assert!(state.generate_desktop_shortcut("../evil").is_err());
 }
-

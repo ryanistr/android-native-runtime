@@ -408,11 +408,19 @@ fn launch_requires_confirmation_from_selected_guest() {
 case "$4" in
 getprop) echo 1; exit 0;;
 service) echo "Service $6: found"; exit 0;;
-cmd) [ "$5 $6 $7" = "user is-user-unlocked $USER_ID" ] || exit 2; echo true; exit 0;;
+cmd) if [ "$5 $6 $7 $8 $9" = "package install-existing --user 10 org.example" ]; then
+    [ -f "$LOCAL_APK.checked" ] || exit 2
+    touch "$LOCAL_APK.enabled"; exit 0
+fi
+[ "$5 $6 $7" = "user is-user-unlocked $USER_ID" ] || exit 2; echo true; exit 0;;
 am) case "$*" in
 "-s test-guest shell am start -W --user $USER_ID -a android.settings.SYNC_SETTINGS"|"-s test-guest shell am start -W --user $USER_ID -a android.settings.ADD_ACCOUNT_SETTINGS --esa account_types com.google") echo 'Status: ok'; exit 0;;
 esac;;
-pm) [ "$5 $6 $7 $8" = "path --user $USER_ID org.example" ] || exit 2; echo package:/data/app/base.apk; exit 0;;
+pm) if [ "$TEST_EXIT" = 8 ]; then
+    if [ "$7" = 0 ]; then touch "$LOCAL_APK.checked"; elif [ ! -f "$LOCAL_APK.enabled" ]; then exit 2; fi
+    echo package:/data/app/base.apk; exit 0
+fi
+[ "$5 $6 $7 $8" = "path --user $USER_ID org.example" ] || exit 2; echo package:/data/app/base.apk; exit 0;;
 sha256sum) if [ "$TEST_EXIT" = 9 ]; then echo bad; else sha256sum "$LOCAL_APK"; fi; exit 0;;
 esac
 [ "$*" = "-s test-guest shell am start -W --user $USER_ID -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
@@ -462,6 +470,10 @@ exit "$TEST_EXIT"
     ] {
         assert_eq!(h.run_anr_json(args).0, 0, "{args:?}");
     }
+    assert!(invoke("8", "10", &["app", "enable-shared", "org.example"])
+        .status
+        .success());
+    assert!(apk.with_extension("apk.enabled").exists());
     assert!(invoke("0", "10", &command).status.success());
     for action in ["show", "add-google"] {
         assert!(invoke("0", "10", &["profile", "accounts", action])

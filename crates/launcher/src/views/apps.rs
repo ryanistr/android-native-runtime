@@ -130,7 +130,8 @@ fn waves(ui: &Ui, r: Rect) {
         let points = (0..=112)
             .map(|n| {
                 let x = n as f32 / 112.;
-                let y = 0.66 + 0.44 * (1.0 - x * 5.0).max(0.0).powi(2)
+                let y = 0.66
+                    + 0.44 * (1.0 - x * 5.0).max(0.0).powi(2)
                     + 0.55 * t
                     + (x * 7.2 + t * 2.6).sin() * 0.24
                     + (x * 4.0 - t * 2.).cos() * 0.12
@@ -425,6 +426,12 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
                 .color(TEXT_MUTED),
             );
         } else {
+            if theme::secondary_button(ui,"Enable for this Android user").on_hover_text("Reuse the owner's installed package on this guest. Android keeps user data separate.").clicked(){
+                match PackageManager::new().enable_shared(&state.db,&state.layout,&profile,&app.package_name){
+                    Ok(())=>state.set_status(false,"Verified the package for this Android user."),
+                    Err(e)=>state.set_status(true,e.to_string())
+                }
+            }
             ui.label(format!(
                 "Shared by {}. Updates and removal stay with the owner.",
                 app.profile_id
