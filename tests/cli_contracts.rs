@@ -26,10 +26,14 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     let (code, profs, _) = h.run_anr_json(&["profile", "list"]);
     assert_eq!(code, 0);
     let arr = profs["profiles"].as_array().unwrap();
-    assert!(arr.iter().any(|p| p["id"] == "default" && p["active"] == true && p["root_enabled"] == false));
-    assert!(arr.iter().any(|p| p["id"] == "rooted" && p["root_enabled"] == true));
+    assert!(arr
+        .iter()
+        .any(|p| p["id"] == "default" && p["active"] == true && p["root_enabled"] == false));
+    assert!(arr
+        .iter()
+        .any(|p| p["id"] == "rooted" && p["root_enabled"] == true));
 
-    assert_eq!(h.run_anr_json(&["root","enable"]).0,3);
+    assert_eq!(h.run_anr_json(&["root", "enable"]).0, 3);
     let (code, dis_val, _) = h.run_anr_json(&["root", "disable"]);
     assert_eq!(code, 0);
     assert_eq!(dis_val["root_enabled"], false);
@@ -77,8 +81,8 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(sw_val["active_profile"], "gaming-root");
     assert_eq!(sw_val["pending_restart"], true);
 
-    // Start runtime daemon -> clears pending_restart
-    let (code, start_val, _) = h.run_anr_json(&["runtime", "start"]);
+    // Start host policy daemon -> clears pending_restart
+    let (code, start_val, _) = h.run_anr_json(&["policy-service", "start"]);
     assert_eq!(code, 0);
     assert_eq!(start_val["running"], true);
     assert_eq!(start_val["state"], "running");
@@ -86,9 +90,14 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(start_val["safe_mode"], false);
 
     // Runtime status
-    let (code, st_val, _) = h.run_anr_json(&["runtime", "status"]);
+    let (code, st_val, _) = h.run_anr_json(&["policy-service", "status"]);
     assert_eq!(code, 0);
     assert_eq!(st_val["running"], true);
+    assert_eq!(st_val["scope"], "host_policy_service");
+    let (code, android, _) = h.run_anr_json(&["runtime", "status"]);
+    assert_eq!(code, 0);
+    assert_eq!(android["running"], false);
+    assert_eq!(android["scope"], "local_android");
     assert_eq!(st_val["root_enabled"], true);
 
     // Root exec denied before policy allow -> ExitCode::PolicyViolation = 3
@@ -126,7 +135,10 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
         "/bin/echo",
         "hello-anr-su",
     ]);
-    assert_eq!(code, 3, "even an allowed policy cannot dispatch host commands");
+    assert_eq!(
+        code, 3,
+        "even an allowed policy cannot dispatch host commands"
+    );
 
     // Root audit log recorded both deny and allow
     let (code, audit_val, _) = h.run_anr_json(&["root", "audit", "--limit", "10"]);
@@ -159,8 +171,8 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(code, 0);
     let snap_id = snap_val["id"].as_str().unwrap().to_string();
 
-    // Stop daemon, install module with failing post-fs-data.sh -> runtime start triggers Safe Mode (exit 5)
-    let (code, _, _) = h.run_anr_json(&["runtime", "stop"]);
+    // Stop daemon, install module with failing post-fs-data.sh -> policy-service start triggers Safe Mode (exit 5)
+    let (code, _, _) = h.run_anr_json(&["policy-service", "stop"]);
     assert_eq!(code, 0);
 
     let bad_mod = h.work_path("bad-hook-mod.zip");
@@ -174,10 +186,10 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     let (code, _, _) = h.run_anr_json(&["module", "install", bad_mod.to_str().unwrap()]);
     assert_eq!(code, 0);
 
-    let (code, _, _) = h.run_anr_json(&["runtime", "start"]);
+    let (code, _, _) = h.run_anr_json(&["policy-service", "start"]);
     assert_eq!(code, 5);
 
-    let (code, safe_status, _) = h.run_anr_json(&["runtime", "status"]);
+    let (code, safe_status, _) = h.run_anr_json(&["policy-service", "status"]);
     assert_eq!(code, 0);
     assert_eq!(safe_status["safe_mode"], true);
     assert_eq!(safe_status["state"], "safe_mode");
@@ -189,11 +201,11 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(rb_val["safe_mode"], false);
 
     // Runtime starts cleanly again after rollback
-    let (code, restart_val, _) = h.run_anr_json(&["runtime", "start"]);
+    let (code, restart_val, _) = h.run_anr_json(&["policy-service", "start"]);
     assert_eq!(code, 0);
     assert_eq!(restart_val["running"], true);
     assert_eq!(restart_val["safe_mode"], false);
 
-    let (code, _, _) = h.run_anr_json(&["runtime", "stop"]);
+    let (code, _, _) = h.run_anr_json(&["policy-service", "stop"]);
     assert_eq!(code, 0);
 }

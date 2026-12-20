@@ -34,19 +34,18 @@ fn is_daemon_running(ctx: &CliContext) -> bool {
     sock.exists() && UnixStream::connect(&sock).is_ok()
 }
 
-pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
+pub fn policy_service(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
         "start" => cmd_start(&args[1..], json_mode),
         "stop" => cmd_stop(&args[1..], json_mode),
         "status" => cmd_status(&args[1..], json_mode),
-        "config" => cmd_config(&args[1..], json_mode),
         "_daemon" => cmd_daemon(),
         "" => Err(CliError::Validation(
-            "missing runtime subcommand (start|stop|status|config)".to_string(),
+            "missing policy-service subcommand (start|stop|status)".to_string(),
         )),
         other => Err(CliError::Validation(format!(
-            "unknown runtime subcommand '{other}'"
+            "unknown policy-service subcommand '{other}'"
         ))),
     }
 }
@@ -54,7 +53,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
 fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     if let Some(extra) = args.first() {
         return Err(CliError::Validation(format!(
-            "unexpected argument '{extra}' in anr runtime start"
+            "unexpected argument '{extra}' in anr policy-service start"
         )));
     }
     let mut ctx = CliContext::open()?;
@@ -65,7 +64,9 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .unwrap_or(false);
 
     if ctx.root_cfg.safe_mode {
-        return Err(CliError::BootFailure("Safe mode is active. Restore a known configuration before starting hooks.".into()));
+        return Err(CliError::BootFailure(
+            "Safe mode is active. Restore a known configuration before starting hooks.".into(),
+        ));
     }
     // Resolve enabled modules for this profile
     let registry = ModuleRegistry::new();
@@ -95,7 +96,13 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let ordered_ids = match resolve_modules(&nodes) {
         Ok(order) => order,
         Err(err) => {
-            trigger_safe_mode(&mut ctx, &profile_id, active_ids, root_enabled, &err.to_string())?;
+            trigger_safe_mode(
+                &mut ctx,
+                &profile_id,
+                active_ids,
+                root_enabled,
+                &err.to_string(),
+            )?;
             return Err(CliError::BootFailure(format!(
                 "module resolution failed, Safe Mode triggered: {err}"
             )));
@@ -158,7 +165,7 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     if !is_daemon_running(&ctx) {
         let exe = std::env::current_exe()?;
         let child = Command::new(exe)
-            .args(["runtime", "_daemon"])
+            .args(["policy-service", "_daemon"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -203,7 +210,10 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     print_output(
         json_mode,
         &payload,
-        &format!("Host policy service started (profile: {profile_id}, socket: {})", sock_path.display()),
+        &format!(
+            "Host policy service started (profile: {profile_id}, socket: {})",
+            sock_path.display()
+        ),
     );
     Ok(())
 }
@@ -250,7 +260,7 @@ fn cmd_daemon() -> Result<(), CliError> {
 fn cmd_stop(args: &[String], json_mode: bool) -> Result<(), CliError> {
     if let Some(extra) = args.first() {
         return Err(CliError::Validation(format!(
-            "unexpected argument '{extra}' in anr runtime stop"
+            "unexpected argument '{extra}' in anr policy-service stop"
         )));
     }
     let ctx = CliContext::open()?;
@@ -296,7 +306,7 @@ fn cmd_stop(args: &[String], json_mode: bool) -> Result<(), CliError> {
 fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
     if let Some(extra) = args.first() {
         return Err(CliError::Validation(format!(
-            "unexpected argument '{extra}' in anr runtime status"
+            "unexpected argument '{extra}' in anr policy-service status"
         )));
     }
     let ctx = CliContext::open()?;
@@ -467,5 +477,53 @@ fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
             ctx.hw_cfg.dpi
         ),
     );
+    Ok(())
+}
+
+pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    use application_storage::images;
+    let command = args.first().map(String::as_str).unwrap_or("");
+    if command == "config" {
+        return cmd_config(&args[1..], json_mode);
+    }
+    let ctx = CliContext::open()?;
+    let root = ctx.layout.runtime_dir().join("images");
+    match (command, args.len()) {
+        ("stage", 3) | ("verify", 2) => {
+            let id = args.last().unwrap();
+            if command == "stage" {
+                images::stage(&root, args[1].as_ref(), id)?;
+            } else {
+                images::verify(&root, id)?;
+            }
+            print_output(
+                json_mode,
+                &json!({"manifest_sha256":id,"verified":true,"activated":false}),
+                &format!("Verified image pair {id} (inactive)"),
+            );
+        }
+        ("start", 1) => return Err(CliError::BootFailure(images::BOOT_BLOCKER.into())),
+        ("status" | "stop", 1) => {
+            let binderfs = fs::read_to_string("/proc/filesystems")
+                .ok()
+                .map(|list| list.split_whitespace().any(|s| s == "binder"));
+            let render_node = fs::read_dir("/dev/dri")
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .any(|e| e.file_name().as_encoded_bytes().starts_with(b"renderD"))
+                })
+                .unwrap_or(false);
+            print_output(
+                json_mode,
+                &json!({"scope":"local_android","available":false,"running":false,"boot_backend":false,"blocker":images::BOOT_BLOCKER,"binderfs_listed":binderfs,"render_node_listed":render_node}),
+                images::BOOT_BLOCKER,
+            );
+        }
+        _ => return Err(CliError::Validation(
+            "expected runtime status | start | stop | config | stage DIR SHA256 | verify SHA256"
+                .into(),
+        )),
+    }
     Ok(())
 }

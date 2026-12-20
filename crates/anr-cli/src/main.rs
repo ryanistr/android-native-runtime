@@ -34,6 +34,7 @@ fn run() -> Result<(), CliError> {
             Ok(())
         }
         "runtime" => commands::runtime::handle(&args[1..], parsed.json),
+        "policy-service" => commands::runtime::policy_service(&args[1..], parsed.json),
         "root" => commands::root::handle(&args[1..], &parsed.raw_after_dash_dash, parsed.json),
         "module" => commands::module::handle(&args[1..], parsed.json),
         "profile" => commands::profile::handle(&args[1..], parsed.json),
@@ -41,7 +42,9 @@ fn run() -> Result<(), CliError> {
         "snapshot" => commands::snapshot::handle(&args[1..], parsed.json),
         "diag" => commands::diag::handle(&args[1..], parsed.json),
         "bench" => commands::bench::handle(&args[1..], parsed.json),
-        other => Err(CliError::Validation(format!("unknown subcommand '{other}'"))),
+        other => Err(CliError::Validation(format!(
+            "unknown subcommand '{other}'"
+        ))),
     }
 }
 
@@ -50,7 +53,7 @@ fn print_help() {
         "anr — Android Native Runtime CLI\n\n\
          USAGE:\n  anr [--json] <SUBCOMMAND> [ARGS]\n\n\
          SUBCOMMANDS:\n  \
-           runtime   start | stop | status | config\n  \
+           runtime   stage DIR SHA256 | verify SHA256 | start | stop | status | config\n  policy-service   start | stop | status\n  \
            root      status | enable | disable | policy | exec | audit\n  \
            module    install | list | enable | disable | remove\n  \
            profile   list | switch | create | delete\n  \

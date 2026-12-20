@@ -68,7 +68,7 @@ impl TestHarness {
 impl Drop for TestHarness {
     fn drop(&mut self) {
         // Ensure any spawned daemon in this isolated runtime_dir is stopped cleanly
-        let _ = self.run_anr(&["runtime", "stop"]);
+        let _ = self.run_anr(&["policy-service", "stop"]);
     }
 }
 
@@ -140,5 +140,7 @@ pub fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 mod sign;
 pub fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
     fs::write(path, build_zip(entries)).unwrap();
-    if path.extension().is_some_and(|e| e=="apk") { sign::sign(path,path.to_string_lossy().contains("tampered")); }
+    if path.extension().is_some_and(|e| e == "apk") {
+        sign::sign(path, path.to_string_lossy().contains("tampered"));
+    }
 }

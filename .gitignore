@@ -7,3 +7,17 @@
 *.log
 dist/
 .DS_Store
+*.img
+*.apk
+*.apks
+*.aab
+*.xapk
+*.dex
+*.jar
+*.so
+*.jks
+*.keystore
+*.pem
+*.p12
+*.key
+.env
