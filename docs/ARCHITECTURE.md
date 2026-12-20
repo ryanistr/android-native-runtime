@@ -1,27 +1,15 @@
 # Shared Android runtime architecture
 
-## Current data flow
+## Implemented host components
 
-```mermaid
-flowchart LR
-    UI[egui launcher] --> Model[Profile to guest serial and Android user]
-    CLI[anr runtime start] --> RPC[Host root RPC server]
-    UI --> PM[Host package manager]
-    CLI --> PM
-    PM --> Store[SQLite and APK copies]
-    PM --> ADB[Check services and APK bytes, enable or launch per user]
-    Model --> ADB
-    ADB --> Guest[Previously provisioned guest with app installed]
-```
-
-The host server does not provision the guest. Import, guest installation and activity launch are distinct operations. One local owner can grant read access to a package to other profiles. Profiles can target different users on one trusted guest. Android owns app data, login and account management. The launcher checks installed APK bytes before requesting an activity. See [the audit](READINESS.md).
+The public workspace has an egui launcher, local package inventory, profile settings, policy server and Linux component experiments. The [audit](EXECUTION_AUDIT.md) explains why the historical external activity request failed the execution goal. There is no Android boot backend yet.
 
 ## Target design
 
 ```mermaid
 flowchart TD
-    UI[Desktop launcher and CLI] -->|Authenticated profile IPC| D[One Rust supervisor per profile]
-    D --> Provider[Android provider adapter]
+    UI[Desktop launcher and CLI] -->|Authenticated profile IPC| D[Rust supervisor for one shared local instance]
+    D --> Provider[ANR image store and container owner]
     D --> DB[Profile storage and recovery journal]
     Provider --> Init[Android init and Binder]
     Init --> ART[Zygote and ART]
@@ -29,7 +17,7 @@ flowchart TD
     SS --> AMS[Activity and window managers]
     SS --> PMS[Package manager and permissions]
     SS --> Services[Keystore, WebView, networking, audio and input]
-    SS --> Google[Optional externally provisioned Google services]
+    SS --> Google[Optional licensed local Google services]
     Google --> Store[Play Store]
     Store --> PMS
     PMS --> Events[Verified package events]
@@ -53,12 +41,12 @@ flowchart TD
     Overlay --> Init
 ```
 
-The provider owns Android boot, package transactions and application execution. Use the external Waydroid baseline in [ADR 0005](adr/ADR-0005-shared-provider.md) first. Keep stock framework services until differential tests justify trimming launcher, wallpaper, boot animation or telephony. Preserve system dialogs, permission and authentication activities. Android owns GMS processes and binding lifetimes. Never infer certification from provisioning.
+[ADR 0006](adr/ADR-0006-local-runtime.md) requires ANR to own local boot, package operations and execution. Reuse audited AOSP and Waydroid components while preserving licenses. Keep system dialogs and authentication activities. Optimize services after baseline validation. Android owns authentication and GMS process lifetimes. Never infer certification from installed files.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Stopped
-    Stopped --> Initializing: first request under profile lock
+    Stopped --> Initializing: first request under instance lock
     Initializing --> Ready: boot and service probes pass
     Initializing --> Failed: timeout
     Ready --> Active: first confirmed activity
@@ -76,7 +64,7 @@ stateDiagram-v2
     Stopping --> Stopped: children reaped
 ```
 
-Acquire a per-profile lock before hooks or boot. Bind IPC and session records to an authenticated peer, profile and boot generation. Require boot completion plus live activity, package, window, compositor and Binder probes. Report optional service failures independently. Track package, Android user, task, PID and window events. Reconcile after reconnect. Never assign a fabricated PID or automatically infer guest readiness from a host socket.
+Acquire a per-instance lock before hooks or boot. Bind IPC and session records to an authenticated peer, profile and boot generation. Require boot completion plus live activity, package, window, compositor and Binder probes. Report optional service failures independently. Track package, Android user, task, PID and window events. Reconcile after reconnect. Never assign a fabricated PID or automatically infer guest readiness from a host socket.
 
 ## Target persistence and updates
 

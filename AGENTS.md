@@ -6,7 +6,7 @@ This file defines mandatory engineering rules, security boundaries, and interfac
 
 The repository contains a host CLI, egui launcher, Linux sandbox tests and experimental bridges. Read docs/READINESS.md and docs/ROADMAP.md before claiming completion. Record host tests, guest integration and hardware results separately. Label unobserved capabilities unknown. Require real Android process, service, package and frame evidence for execution claims. Never present synthetic fixtures as gameplay.
 
-Default to private repositories. Verify authenticated owner, remote and visibility before pushing. Stop publication on a visibility mismatch. Keep APKs, proprietary services, credentials and private traces out of Git. Preserve upstream history and licensing in any provider mirror.
+Develop publicly in the existing ryanistr/android-native-runtime repository. Preserve history, attribution and public visibility. Document build dependencies, provisioning and compatibility limits. Keep APKs, proprietary services, credentials and private traces out of Git. Preserve upstream history and licensing in any provider mirror.
 
 ## 2. Clean-Room & Security Policies
 
@@ -14,11 +14,11 @@ Default to private repositories. Verify authenticated owner, remote and visibili
 2. **No Anti-Cheat / DRM / Play Integrity Bypass:** `runtime-core::policy::AntiCheatPolicyGate` enforces that attestation fabrication, Play Integrity spoofing, anti-cheat bypass, DRM bypass, and APK signature mutation are strictly rejected (`ExitCode::PolicyViolation = 3`).
 3. **Host Isolation:** Android `uid=0` inside the container must remain mapped to an unprivileged host UID via `CLONE_NEWUSER`. Never execute untrusted module scripts (`customize.sh`, `post-fs-data.sh`, `service.sh`) directly on the host.
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
-5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Each active runtime profile runs a single persistent, shared headless Android userspace managed by the Rust daemon (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
-6. **Minimal Headless Android Distribution (`F-60`):** Strip Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
+5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Target one persistent local Android userspace shared across ordinary profiles. Isolate incompatible OS privileges. The Rust supervisor owns lifecycle (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
+6. **Minimal Headless Android Distribution (`F-60`):** Only after measured framework validation consider removing Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
 7. **External services (F-61):** Support lawful external provisioning only. Android manages shared Google processes. Require legitimate WebView and authentication checks and distinguish missing services from actual integrity decisions.
 8. **Isolation:** Require verified package identity and profile ownership before any mutation. Keep the default guest unrooted. Never execute untrusted code through the host CLI. Require real guest confinement and private mount propagation before enabling modules.
-9. **Baseline first:** Follow ADR 0005. Reuse an existing Android provider and demonstrate dynamic ARM64 execution before AOT. Keep the Rust host and Android provider independently testable. Preserve the full suite and add failures as regression tests.
+9. **Baseline first:** Follow ADR 0006. Own provisioning, Android init, lifecycle, translation and presentation locally. Demonstrate dynamic execution before AOT. Never rely on an external device, emulator or separately installed Waydroid. Limit ADB to optional diagnostics of an authenticated ANR-owned instance. Never discover devices. Preserve the full suite and add failures as regression tests.
 
 ## 3. Interface Contracts
 
@@ -42,7 +42,7 @@ Default to private repositories. Verify authenticated owner, remote and visibili
 
 ### 3.3 SQLite Schema (`~/.local/share/android-native-runtime/state.db`)
 
-Current host schema managed by `application-storage::db::StateDb`. Package-only keys need a migration before multi-profile use.
+Current host schema managed by `application-storage::db::StateDb`. One host inventory owner per package. Explicit shares grant inventory access only.
 - `profiles(id PK, name, kind CHECK('default'|'rooted'|'custom'), root_enabled, active, created_at)`
 - `modules(id, version, version_code, name, author, description, dependencies_json, conflicts_json, enabled, profile_id, installed_at, PK(id, profile_id))`
 - `root_policies(profile_id, package_name, uid, decision CHECK('allow'|'deny'|'prompt'), updated_at, PK(profile_id, package_name))`

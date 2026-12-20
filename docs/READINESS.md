@@ -15,7 +15,7 @@ At cd7ccb2, the locked offline workspace check passed and all 100 Rust tests pas
 
 ## What was measured
 
-- GitHub reported public visibility for `ryanistr/android-native-runtime`. The project is an independent Rust workspace with only an origin remote. There is no checked-in Waydroid source lineage or Android image. Cargo declares Apache-2.0 but there is no root LICENSE file. Resolve visibility, provenance and distribution terms before publication.
+- GitHub reported public visibility for `ryanistr/android-native-runtime`. The project is an independent Rust workspace with only an origin remote. There is no checked-in Waydroid source lineage or Android image. Cargo declares Apache-2.0 but there is no root LICENSE file. This finding predates the public development decision and addition of LICENSE.
 - The archived run for this commit passed 97 tests across 25 Rust test executables using a Debian Linux VM. This exercised real Linux mounts. The guest ran Linux test binaries. The ADB contract test in `tests/package_and_cache.rs` supplies a shell stand-in. The launcher smoke test covered nine egui views.
 - A fresh CLI probe used disposable storage, no Android guest, no ADB, no Binder device and no GPU render node. The unsigned fixture contained only a text manifest and no executable code. It was never sent to a device. The importer labeled it arm64-v8a despite an empty native library inventory (apk.rs:340-345). Report an unknown or architecture-independent ABI instead. No HSR package, credentials or game assets were used.
 
@@ -51,4 +51,4 @@ At cd7ccb2, the locked offline workspace check passed and all 100 Rust tests pas
 
 Run `cargo build --locked -p anr-cli` and `python3 scripts/review_runtime.py` in an isolated development environment. The script operates only on data it creates and logs current behavior. Its exit status reports completion of observation, not acceptance of the product. Review the individual JSON results. After fixes, add permanent negative regression tests and require a missing guest to report unavailable, unsigned input to remain untrusted, and foreign-profile removal to fail without file changes.
 
-Prioritize a clean, unrooted x86-64 baseline with an audited external provider. Follow [the roadmap](ROADMAP.md) before requesting game downloads, account sign-in or performance testing.
+Prioritize a clean, unrooted x86-64 baseline under ADR 0006. Follow [the roadmap](ROADMAP.md) before requesting game downloads, account sign-in or performance testing.

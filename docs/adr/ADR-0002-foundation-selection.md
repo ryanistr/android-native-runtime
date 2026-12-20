@@ -1,6 +1,6 @@
 # ADR-0002: Containerized Foundation Selection
 
-- **Status** — Historical proposal. See ADR 0005 for the external provider evaluation.
+- **Status** — Historical proposal. See ADR 0006 for the local runtime decision.
 - **Date:** 2026-12-20
 
 ## Context

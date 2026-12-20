@@ -1,10 +1,10 @@
 # Foundation assessment
 
-This is a source and licensing screen for the [provider decision](adr/ADR-0005-shared-provider.md). It is not redistribution approval or a benchmark. Check exact revisions, subcomponents, images and device-specific terms before adoption.
+This is a source and licensing screen for the [provider decision](adr/ADR-0006-local-runtime.md). It is not redistribution approval or a benchmark. Check exact revisions, subcomponents, images and device-specific terms before adoption.
 
 | Upstream | Execution model and license considerations | Decision |
 |---|---|---|
-| [Waydroid](https://github.com/waydroid/waydroid) | Containerized Android on Linux, [session management](https://github.com/waydroid/waydroid/blob/main/tools/actions/session_manager.py) and [application actions](https://github.com/waydroid/waydroid/blob/main/tools/actions/app_manager.py). GPL-3.0-or-later tools, separate image terms. | Evaluate externally first. Confirm Binder, graphics, UID mapping and versioned interfaces. An x86 image alone does not provide ARM64 execution. |
+| [Waydroid](https://github.com/waydroid/waydroid) | Containerized Android on Linux, [session management](https://github.com/waydroid/waydroid/blob/main/tools/actions/session_manager.py) and [application actions](https://github.com/waydroid/waydroid/blob/main/tools/actions/app_manager.py). GPL-3.0-or-later tools, separate image terms. | Evaluate reusable container components. Separate installations are comparison baselines only. Confirm Binder, graphics, UID mapping and versioned interfaces. An x86 image alone does not provide ARM64 execution. |
 | [AOSP](https://source.android.com/docs/setup/about/licenses) and [Android-x86](https://www.android-x86.org/) | Full Android userspace and x86 port. Mixed licenses including Apache-2.0 platform code and GPL kernel components. | Use AOSP contracts and retain framework services. A custom distribution adds long-term HAL and security maintenance. |
 | [QEMU](https://www.qemu.org/docs/master/user/main.html) | User-mode AArch64 guest on x86-64 host or full-system emulation. GPLv2 with component exceptions. | Useful for differential CPU testing. Linux syscall translation alone does not meet Android JNI or native bridge requirements. |
 | [FEX](https://github.com/FEX-Emu/FEX/blob/main/Readme.md) and [Box64](https://github.com/ptitSeb/box64) | Primarily x86 guests on other hosts including ARM64. MIT top-level licenses. | Wrong direction for this project. Learn from ABI thunking and caching. |
