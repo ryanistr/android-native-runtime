@@ -61,11 +61,15 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     for p in profiles {
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [ui.available_width() - 235., BUTTON],
-                    Label::new(RichText::new(&p.name).font(medium(HEADLINE)))
-                        .truncate()
-                        .halign(Align::Min),
+                ui.allocate_ui_with_layout(
+                    vec2((ui.available_width() - 235.).max(80.), BUTTON),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            Label::new(RichText::new(&p.name).font(medium(HEADLINE))).truncate(),
+                        )
+                        .on_hover_text(&p.name);
+                    },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if p.id != "default"

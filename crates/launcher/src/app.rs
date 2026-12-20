@@ -188,20 +188,18 @@ impl LauncherApp {
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(MD);
-                        ui.label(
-                            RichText::new(format!(
-                                "Profile  /  {}",
-                                self.state
-                                    .profiles
-                                    .iter()
-                                    .find(|p| p.active)
-                                    .map(|p| p.name.as_str())
-                                    .unwrap_or("Default")
-                            ))
-                            .monospace()
-                            .size(META)
-                            .color(TEXT_MUTED),
-                        );
+                        let active = self
+                            .state
+                            .profiles
+                            .iter()
+                            .find(|p| p.active)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or("Default");
+                        ui.add(
+                            Label::new(RichText::new(active).size(SMALL).color(TEXT_MUTED))
+                                .truncate(),
+                        )
+                        .on_hover_text(format!("Active profile: {active}"));
                     });
                 });
             });
