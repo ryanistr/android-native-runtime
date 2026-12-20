@@ -22,7 +22,7 @@ impl Default for RootRuntimeConfig {
             pending_restart: false,
             safe_mode: false,
             default_prompt_action: RootDecision::Prompt,
-            prompt_timeout_secs: 30,
+            prompt_timeout_secs: 2,
         }
     }
 }

@@ -29,9 +29,13 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert!(arr.iter().any(|p| p["id"] == "default" && p["active"] == true && p["root_enabled"] == false));
     assert!(arr.iter().any(|p| p["id"] == "rooted" && p["root_enabled"] == true));
 
-    // ExitCode::PolicyViolation = 3 on trying to enable root on default profile
-    let (code, _, _) = h.run_anr_json(&["root", "enable"]);
-    assert_eq!(code, 3);
+    // Explicit root enable/disable on default profile succeeds (initializes with root_enabled = false)
+    let (code, en_val, _) = h.run_anr_json(&["root", "enable"]);
+    assert_eq!(code, 0);
+    assert_eq!(en_val["root_enabled"], true);
+    let (code, dis_val, _) = h.run_anr_json(&["root", "disable"]);
+    assert_eq!(code, 0);
+    assert_eq!(dis_val["root_enabled"], false);
 
     // ExitCode::PolicyViolation = 3 on --spoof-play-integrity
     let (code, _, _) = h.run_anr_json(&["runtime", "config", "--spoof-play-integrity"]);

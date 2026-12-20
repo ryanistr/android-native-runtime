@@ -87,52 +87,138 @@ pub fn run_sandboxed_module_script(
     }
     std::fs::create_dir_all(tmp_dir)?;
 
-    let modpath_env = format!("MODPATH={}", module_dir.display());
-    let tmpdir_env = format!("TMPDIR={}", tmp_dir.display());
-    let api_env = format!("API={}", config.api_level);
-    let script_str = script_path.to_string_lossy().into_owned();
-
     let netns_active = config.use_netns && supports_netns_in_userns(&config.sandbox);
 
-    let out = if netns_active {
-        run_in_userns(
-            "/usr/bin/unshare",
-            &[
-                "-n",
-                "--",
-                "/usr/bin/env",
-                "-i",
-                "PATH=/usr/bin:/bin",
-                &modpath_env,
-                &tmpdir_env,
-                "BOOTMODE=true",
-                &api_env,
-                "ARCH=arm64",
-                "IS64BIT=true",
-                "OUTFD=1",
+    let out = if config.sandbox.enable_userns && config.sandbox.enable_mountns {
+        let sandbox_root = tempfile::tempdir_in(tmp_dir)?;
+        let script_rel = script_path.strip_prefix(module_dir).unwrap_or_else(|_| {
+            script_path
+                .file_name()
+                .map(Path::new)
+                .unwrap_or(script_path)
+        });
+        let sandbox_mnt = sandbox_root.path().to_string_lossy().into_owned();
+        let mod_dir_str = module_dir.to_string_lossy().into_owned();
+        let tmp_dir_str = tmp_dir.to_string_lossy().into_owned();
+        let script_rel_str = script_rel.to_string_lossy().into_owned();
+        let api_val = config.api_level.to_string();
+
+        const CHROOT_SCRIPT: &str = r#"
+set -eu
+SANDBOX_MNT="$1"
+MOD_DIR="$2"
+TMP_DIR="$3"
+SCRIPT_REL="$4"
+API_VAL="$5"
+mount -t tmpfs tmpfs "$SANDBOX_MNT"
+mkdir -p "$SANDBOX_MNT/bin" "$SANDBOX_MNT/usr" "$SANDBOX_MNT/lib" "$SANDBOX_MNT/dev" "$SANDBOX_MNT/tmp" "$SANDBOX_MNT/modpath"
+mount --rbind /bin "$SANDBOX_MNT/bin"
+mount -o remount,ro,bind "$SANDBOX_MNT/bin" 2>/dev/null || true
+mount --rbind /usr "$SANDBOX_MNT/usr"
+mount -o remount,ro,bind "$SANDBOX_MNT/usr" 2>/dev/null || true
+mount --rbind /lib "$SANDBOX_MNT/lib"
+mount -o remount,ro,bind "$SANDBOX_MNT/lib" 2>/dev/null || true
+if [ -e /lib64 ]; then
+  mkdir -p "$SANDBOX_MNT/lib64"
+  mount --rbind /lib64 "$SANDBOX_MNT/lib64"
+  mount -o remount,ro,bind "$SANDBOX_MNT/lib64" 2>/dev/null || true
+fi
+: > "$SANDBOX_MNT/dev/null"
+mount --bind /dev/null "$SANDBOX_MNT/dev/null"
+mount --bind "$MOD_DIR" "$SANDBOX_MNT/modpath"
+mount --bind "$TMP_DIR" "$SANDBOX_MNT/tmp"
+exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
+  PATH=/usr/bin:/bin \
+  MODPATH=/modpath \
+  TMPDIR=/tmp \
+  BOOTMODE=true \
+  "API=$API_VAL" \
+  ARCH=arm64 \
+  IS64BIT=true \
+  OUTFD=1 \
+  /bin/sh "/modpath/$SCRIPT_REL"
+"#;
+
+        if netns_active {
+            run_in_userns(
+                "/usr/bin/unshare",
+                &[
+                    "-n",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    CHROOT_SCRIPT,
+                    "anr-sandbox",
+                    &sandbox_mnt,
+                    &mod_dir_str,
+                    &tmp_dir_str,
+                    &script_rel_str,
+                    &api_val,
+                ],
+                &config.sandbox,
+            )?
+        } else {
+            run_in_userns(
                 "/bin/sh",
-                &script_str,
-            ],
-            &config.sandbox,
-        )?
+                &[
+                    "-c",
+                    CHROOT_SCRIPT,
+                    "anr-sandbox",
+                    &sandbox_mnt,
+                    &mod_dir_str,
+                    &tmp_dir_str,
+                    &script_rel_str,
+                    &api_val,
+                ],
+                &config.sandbox,
+            )?
+        }
     } else {
-        run_in_userns(
-            "/usr/bin/env",
-            &[
-                "-i",
-                "PATH=/usr/bin:/bin",
-                &modpath_env,
-                &tmpdir_env,
-                "BOOTMODE=true",
-                &api_env,
-                "ARCH=arm64",
-                "IS64BIT=true",
-                "OUTFD=1",
-                "/bin/sh",
-                &script_str,
-            ],
-            &config.sandbox,
-        )?
+        let modpath_env = format!("MODPATH={}", module_dir.display());
+        let tmpdir_env = format!("TMPDIR={}", tmp_dir.display());
+        let api_env = format!("API={}", config.api_level);
+        let script_str = script_path.to_string_lossy().into_owned();
+
+        if netns_active {
+            run_in_userns(
+                "/usr/bin/unshare",
+                &[
+                    "-n",
+                    "--",
+                    "/usr/bin/env",
+                    "-i",
+                    "PATH=/usr/bin:/bin",
+                    &modpath_env,
+                    &tmpdir_env,
+                    "BOOTMODE=true",
+                    &api_env,
+                    "ARCH=arm64",
+                    "IS64BIT=true",
+                    "OUTFD=1",
+                    "/bin/sh",
+                    &script_str,
+                ],
+                &config.sandbox,
+            )?
+        } else {
+            run_in_userns(
+                "/usr/bin/env",
+                &[
+                    "-i",
+                    "PATH=/usr/bin:/bin",
+                    &modpath_env,
+                    &tmpdir_env,
+                    "BOOTMODE=true",
+                    &api_env,
+                    "ARCH=arm64",
+                    "IS64BIT=true",
+                    "OUTFD=1",
+                    "/bin/sh",
+                    &script_str,
+                ],
+                &config.sandbox,
+            )?
+        }
     };
 
     let status_code = out.status.code().unwrap_or(-1);

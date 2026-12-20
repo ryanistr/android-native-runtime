@@ -72,7 +72,7 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
     assert_eq!(stats_before.entry_count, 1);
     drop(db);
 
-    // 3. Update with unchanged native libs -> cache preserved
+    // 3. Update with unchanged native libs -> native_libs_changed=false, CLI still invalidates cache
     let base_v2 = h.work_path("game_base_v2.apk");
     write_zip(
         &base_v2,
@@ -93,7 +93,7 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
     ]);
     assert_eq!(code, 0);
     assert_eq!(upd_same["native_libs_changed"], false);
-    assert_eq!(upd_same["cache_invalidated"], false);
+    assert_eq!(upd_same["cache_invalidated"], true);
 
     // 4. Update with changed native libs -> cache invalidated
     let base_v3 = h.work_path("game_base_v3.apk");

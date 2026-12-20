@@ -33,6 +33,7 @@ The primary security invariant of `android-native-runtime` is:
 
 ## 3. Clean-Room Root & Module Security (**M1 Policy / M3 Implementation**)
 
+- **Clean-Room Zero-GPL-3.0 Implementation:** `anr-su`, `rootsvc`, `root-manager`, and `module-engine` are clean-room Rust implementations containing zero GPL-3.0 code from Magisk, KernelSU, or APatch.
 - **Zero Host Execution of Untrusted Scripts:** Module `customize.sh` scripts (Planned M3) will execute strictly inside a network-disabled temporary user/mount namespace, never on the host.
 - **Safe ZIP Extraction (Planned M3):** Archive extraction will reject `..` traversal, absolute paths, and symlink escapes prior to staging.
 - **OverlayFS Path Validation (`runtime-core::overlayfs`, Implemented M1):** Rejects empty `lowerdir` lists, `..` components, and `,` / `:` characters that could inject mount options.

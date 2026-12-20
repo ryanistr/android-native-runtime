@@ -72,7 +72,12 @@ fn cmd_update(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let profile_id = ctx.active_profile_id().to_string();
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
 
-    let res = PackageManager::new().update_app(&mut ctx.db, &ctx.layout, &profile_id, &refs)?;
+    let mut res = PackageManager::new().update_app(&mut ctx.db, &ctx.layout, &profile_id, &refs)?;
+    if !res.cache_invalidated {
+        TranslationCacheStore::new(&ctx.db, &ctx.layout)
+            .invalidate_package(&res.record.package_name)?;
+        res.cache_invalidated = true;
+    }
     print_output(
         json_mode,
         &res,

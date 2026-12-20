@@ -618,19 +618,25 @@ fn registry_hooks_overlay_and_recovery_end_to_end() {
     assert_eq!(s2, BootState::SafeMode);
     assert!(lifecycle.is_safe_mode());
 
-    // Rollback to the PreModule snapshot (which had 0 active modules)
+    // Rollback to the PreModule snapshot (taken before anr.sample was installed) removes post-snapshot module
     let pre_snap_id = &snaps[0].id;
     RecoveryManager::rollback_to_snapshot(&mut db, &layout, "rooted", pre_snap_id).unwrap();
-    let after_rollback = registry.get_module(&db, "rooted", "anr.sample").unwrap().unwrap();
-    assert!(!after_rollback.enabled);
-    assert!(
-        ModuleRegistry::profile_module_dir(&layout, "rooted", "anr.sample")
-            .unwrap()
-            .join("disable")
-            .is_file()
-    );
+    assert!(registry.get_module(&db, "rooted", "anr.sample").unwrap().is_none());
+    assert!(!ModuleRegistry::profile_module_dir(&layout, "rooted", "anr.sample")
+        .unwrap()
+        .exists());
 
-    // Clean removal runs uninstall.sh and deletes from DB + disk
+    // Reinstall and verify clean removal runs uninstall.sh and deletes from DB + disk
+    registry
+        .install_from_zip(
+            &mut db,
+            &layout,
+            "rooted",
+            &mod_zip_path,
+            &ZipLimits::default(),
+            &cfg,
+        )
+        .expect("module reinstall succeeds");
     registry
         .remove_module(&mut db, &layout, "rooted", "anr.sample", &cfg)
         .unwrap();

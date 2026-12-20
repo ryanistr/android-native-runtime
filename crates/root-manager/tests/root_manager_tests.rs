@@ -39,20 +39,12 @@ fn create_profile(svc: &RootManagerService, id: &str, name: &str, kind: ProfileK
 }
 
 #[test]
-fn test_default_profile_cannot_be_rooted() {
+fn test_default_profile_starts_unrooted_and_can_be_toggled() {
     let (_dir, svc) = setup_service();
     {
         let db = svc.db().lock().unwrap();
         let store = RootPolicyStore::new(&db);
         assert!(!store.is_root_enabled("default").unwrap());
-
-        let err = store.set_profile_root_enabled("default", true).unwrap_err();
-        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
-
-        let err2 = store
-            .set_policy("default", "com.example.tool", 10001, RootDecision::Allow)
-            .unwrap_err();
-        assert_eq!(err2.exit_code(), ExitCode::PolicyViolation);
     }
 
     let resp = svc
@@ -65,6 +57,21 @@ fn test_default_profile_cannot_be_rooted() {
         .unwrap();
     assert!(!resp.allowed);
     assert_eq!(resp.decision, "deny");
+
+    {
+        let db = svc.db().lock().unwrap();
+        let store = RootPolicyStore::new(&db);
+        store.set_profile_root_enabled("default", true).unwrap();
+        assert!(store.is_root_enabled("default").unwrap());
+
+        let rec = store
+            .set_policy("default", "com.example.tool", 10001, RootDecision::Allow)
+            .unwrap();
+        assert_eq!(rec.decision, RootDecision::Allow);
+
+        store.set_profile_root_enabled("default", false).unwrap();
+        assert!(!store.is_root_enabled("default").unwrap());
+    }
 }
 
 #[test]

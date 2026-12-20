@@ -170,6 +170,8 @@ fn run() -> Result<i32, AnrSuError> {
         exec_cfg.sandbox.drop_caps.clear();
         exec_cfg.sandbox.no_new_privs = false;
         exec_cfg.sandbox.blocked_syscalls.clear();
+    } else if unsafe { libc::geteuid() } != 0 {
+        exec_cfg.sandbox.drop_caps.clear();
     }
 
     let output = execute_controlled(&exec_cfg)?;

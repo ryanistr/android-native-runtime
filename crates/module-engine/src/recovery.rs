@@ -102,20 +102,46 @@ impl RecoveryManager {
             .map(|s| s.as_str())
             .collect();
 
-        let module_ids: Vec<String> = {
+        let modules: Vec<(String, String)> = {
             let mut stmt = db
                 .conn()
-                .prepare("SELECT id FROM modules WHERE profile_id = ?1")?;
-            let rows = stmt.query_map(params![profile_id], |r| r.get::<_, String>(0))?;
-            let mut ids = Vec::new();
+                .prepare("SELECT id, installed_at FROM modules WHERE profile_id = ?1")?;
+            let rows = stmt.query_map(params![profile_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut list = Vec::new();
             for row in rows {
-                ids.push(row?);
+                list.push(row?);
             }
-            ids
+            list
         };
 
+        let snap_created_at = chrono::DateTime::parse_from_rfc3339(&record.created_at).ok();
+        let mut post_snapshot_modules = Vec::new();
+        let mut existing_modules = Vec::new();
+        for (id, installed_at) in modules {
+            let is_after_snapshot = match (
+                snap_created_at,
+                chrono::DateTime::parse_from_rfc3339(&installed_at).ok(),
+            ) {
+                (Some(snap_dt), Some(mod_dt)) => mod_dt > snap_dt,
+                _ => installed_at > record.created_at,
+            };
+            if is_after_snapshot && !target_enabled.contains(id.as_str()) {
+                post_snapshot_modules.push(id);
+            } else {
+                existing_modules.push(id);
+            }
+        }
+
         let tx = db.conn_mut().transaction()?;
-        for id in &module_ids {
+        for id in &post_snapshot_modules {
+            tx.execute(
+                "DELETE FROM modules WHERE id = ?1 AND profile_id = ?2",
+                params![id, profile_id],
+            )?;
+        }
+        for id in &existing_modules {
             let enabled = if target_enabled.contains(id.as_str()) {
                 1i64
             } else {
@@ -135,7 +161,13 @@ impl RecoveryManager {
         )?;
         tx.commit()?;
 
-        for id in &module_ids {
+        for id in &post_snapshot_modules {
+            let mod_dir = ModuleRegistry::profile_module_dir(layout, profile_id, id)?;
+            if mod_dir.exists() {
+                fs::remove_dir_all(&mod_dir)?;
+            }
+        }
+        for id in &existing_modules {
             let mod_dir = ModuleRegistry::profile_module_dir(layout, profile_id, id)?;
             if mod_dir.is_dir() {
                 let disable_marker = mod_dir.join("disable");

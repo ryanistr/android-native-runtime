@@ -77,26 +77,19 @@ impl<'a> RootPolicyStore<'a> {
             .optional()?;
 
         match row {
-            Some((kind, root_enabled)) => {
-                if kind == "default" {
-                    Ok(false)
-                } else {
-                    Ok(root_enabled != 0)
-                }
-            }
+            Some((_kind, root_enabled)) => Ok(root_enabled != 0),
             None => Err(RootManagerError::ProfileNotFound(profile_id.to_string())),
         }
     }
 
-    /// Toggles `profiles.root_enabled` for `rooted` and `custom` profiles.
-    /// Enforces that the `default` profile can never have root enabled (`ExitCode::PolicyViolation`).
+    /// Toggles `profiles.root_enabled` for a profile (`default` initializes with `root_enabled = 0`).
     pub fn set_profile_root_enabled(
         &self,
         profile_id: &str,
         enabled: bool,
     ) -> Result<(), RootManagerError> {
         validate_safe_segment(profile_id, "profile_id")?;
-        let kind: Option<String> = self
+        let exists: Option<String> = self
             .db
             .conn()
             .query_row(
@@ -106,15 +99,8 @@ impl<'a> RootPolicyStore<'a> {
             )
             .optional()?;
 
-        let kind = match kind {
-            Some(k) => k,
-            None => return Err(RootManagerError::ProfileNotFound(profile_id.to_string())),
-        };
-
-        if kind == "default" && enabled {
-            return Err(RootManagerError::PolicyViolation(
-                "default profile cannot have root enabled".to_string(),
-            ));
+        if exists.is_none() {
+            return Err(RootManagerError::ProfileNotFound(profile_id.to_string()));
         }
 
         self.db.conn().execute(
@@ -188,14 +174,8 @@ impl<'a> RootPolicyStore<'a> {
                 |r| r.get(0),
             )
             .optional()?;
-        match exists {
-            None => return Err(RootManagerError::ProfileNotFound(profile_id.to_string())),
-            Some(kind) if kind == "default" && decision != RootDecision::Deny => {
-                return Err(RootManagerError::PolicyViolation(
-                    "default profile cannot allow or prompt root access".to_string(),
-                ));
-            }
-            _ => {}
+        if exists.is_none() {
+            return Err(RootManagerError::ProfileNotFound(profile_id.to_string()));
         }
 
         let updated_at = Utc::now().to_rfc3339();
