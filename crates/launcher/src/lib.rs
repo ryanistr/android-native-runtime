@@ -1,3 +1,4 @@
+mod artwork;
 mod icons;
 pub mod app;
 pub mod state;

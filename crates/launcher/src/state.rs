@@ -261,6 +261,8 @@ pub struct LauncherState {
     pub hook_status_summary: String,
 
     // View input buffers
+    pub artwork: crate::artwork::Artwork,
+    pub vertical_list: bool,
     pub app_stage: usize,
     pub app_search: String,
     pub import_open: bool,
@@ -351,6 +353,8 @@ impl LauncherState {
             diag_report: None,
             rootsvc_reachable: false,
             hook_status_summary: "idle (not started)".to_string(),
+            artwork: Default::default(),
+            vertical_list: false,
             app_stage: 0,
             app_search: String::new(),
             import_open: false,
@@ -389,7 +393,17 @@ impl LauncherState {
     pub fn refresh_all(&mut self) -> Result<(), LauncherError> {
         let profile_id = self.root_cfg.active_profile.clone();
 
-        self.apps = PackageManager::new().list_apps(&self.db, &self.layout, Some(&profile_id))?;
+        let inventory =
+            PackageManager::new().list_apps(&self.db, &self.layout, Some(&profile_id))?;
+        if inventory != self.apps {
+            self.artwork.refresh(&inventory);
+        }
+        self.apps = inventory;
+        self.vertical_list = self
+            .layout
+            .profile_dir(&profile_id)?
+            .join("list-view")
+            .is_file();
         {
             let pm = ProfileManager::new(&mut self.db, &self.layout);
             self.profiles = pm.list_profiles()?;
@@ -789,6 +803,20 @@ impl LauncherState {
 
     // --- F-54 Profiles ---
 
+    pub fn set_list_view(&mut self, list: bool) -> Result<(), LauncherError> {
+        let path = self
+            .layout
+            .profile_dir(self.active_profile_id())?
+            .join("list-view");
+        if list {
+            std::fs::write(path, [])?;
+        } else if path.try_exists()? {
+            std::fs::remove_file(path)?;
+        }
+        self.vertical_list = list;
+        self.app_stage = 0;
+        Ok(())
+    }
     pub fn switch_profile(&mut self, id: &str) -> Result<(), LauncherError> {
         let record = {
             let mut pm = ProfileManager::new(&mut self.db, &self.layout);

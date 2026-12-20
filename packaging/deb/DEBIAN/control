@@ -4,7 +4,7 @@ Section: misc
 Priority: optional
 Architecture: amd64
 Maintainer: ANR Contributors <noreply@example.com>
-Depends: apksigner, libc6, libsqlite3-0, libgl1, libegl1, libx11-6, libxkbcommon0
+Depends: aapt, apksigner, libc6, libsqlite3-0, libgl1, libegl1, libx11-6, libxkbcommon0
 Description: General-purpose Android gaming compatibility runtime for Linux x86-64
  Native Rust runtime orchestrator, clean-room controlled root & systemless
  module engine, hybrid ARM64-to-x86-64 translator, and egui desktop launcher.

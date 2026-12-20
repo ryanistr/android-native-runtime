@@ -157,7 +157,13 @@ fn waves(ui: &Ui, r: Rect) {
     }
 }
 
-fn tile(ui: &mut Ui, label: &str, icon: Option<NavTab>, selected: bool) -> Response {
+fn tile(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<NavTab>,
+    artwork: Option<&TextureHandle>,
+    selected: bool,
+) -> Response {
     let size = if selected { 82. } else { 58. };
     let (r, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let p = ui.painter();
@@ -187,20 +193,99 @@ fn tile(ui: &mut Ui, label: &str, icon: Option<NavTab>, selected: bool) -> Respo
     if let Some(tab) = icon {
         icons::navigation(p, r.center(), tab, TEXT_PRIMARY);
     } else {
-        p.text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            label.chars().take(2).collect::<String>().to_uppercase(),
-            medium(HEADLINE),
-            TEXT_PRIMARY,
-        );
+        draw_icon(ui, r.shrink(4.), artwork);
     }
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label));
     response.on_hover_text(label)
 }
 
+fn draw_icon(ui: &Ui, r: Rect, art: Option<&TextureHandle>) {
+    if let Some(texture) = art {
+        Image::new(texture).rounding(10.).paint_at(ui, r);
+    } else {
+        icons::navigation(ui.painter(), r.center(), NavTab::Apps, TEXT_MUTED);
+    }
+}
+
+fn vertical(ui: &mut Ui, state: &mut LauncherState) {
+    ui.add(
+        theme::input(&mut state.app_search)
+            .hint_text("Search apps")
+            .desired_width(f32::INFINITY),
+    );
+    let query = state.app_search.to_lowercase();
+    let mut count = 0;
+    for (i, app) in state.apps.clone().into_iter().enumerate() {
+        if !app.package_name.to_lowercase().contains(&query) {
+            continue;
+        }
+        count += 1;
+        ui.separator();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(48.), Sense::hover());
+            draw_icon(ui, r, state.artwork.get(&app.package_name));
+            ui.allocate_ui_with_layout(
+                vec2((ui.available_width() - 205.).max(120.), 54.),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.add(
+                        Label::new(RichText::new(name(&app.package_name)).font(medium(BODY)))
+                            .truncate(),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!(
+                                "{}  ·  v{}",
+                                app.package_name, app.version_name
+                            ))
+                            .color(TEXT_MUTED)
+                            .size(SMALL),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&app.package_name);
+                },
+            );
+            if theme::secondary_button(
+                ui,
+                if state.app_stage == i + 1 {
+                    "Close"
+                } else {
+                    "Manage"
+                },
+            )
+            .clicked()
+            {
+                state.app_stage = if state.app_stage == i + 1 { 0 } else { i + 1 };
+            }
+            if theme::primary_button(ui, "Launch").clicked() {
+                if let Err(e) = state.launch_app(&app.package_name) {
+                    state.set_status(true, e.to_string());
+                }
+            }
+        });
+        if state.app_stage == i + 1 {
+            if theme::secondary_button(ui, "Shortcut").clicked() {
+                if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
+                    state.set_status(true, e.to_string());
+                }
+            }
+            management(ui, state, app);
+        }
+    }
+    if count == 0 {
+        ui.label(if state.apps.is_empty() {
+            "Import a signed APK to add your first app."
+        } else {
+            "No matching apps."
+        });
+    }
+    remove_dialog(ui, state);
+}
+
 pub fn render(ui: &mut Ui, state: &mut LauncherState) {
+    state.artwork.poll(ui.ctx());
     let profile = state.active_profile_id().to_owned();
     ui.horizontal(|ui| {
         ui.heading("App list");
@@ -211,8 +296,22 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
             if theme::secondary_button(ui, "Accounts").clicked() {
                 state.active_tab = NavTab::Profiles;
             }
+            if theme::secondary_button(ui, if state.vertical_list { "Tiles" } else { "List" })
+                .clicked()
+            {
+                if let Err(e) = state.set_list_view(!state.vertical_list) {
+                    state.set_status(true, e.to_string());
+                }
+            }
             ComboBox::from_id_salt("quick_profile")
-                .selected_text(&profile)
+                .selected_text(
+                    state
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == profile)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(&profile),
+                )
                 .show_ui(ui, |ui| {
                     for item in state.profiles.clone() {
                         if ui
@@ -234,6 +333,9 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     }
     if state.import_open {
         importer(ui, state);
+    }
+    if state.vertical_list {
+        return vertical(ui, state);
     }
     let grid = state.apps.len() + 1;
     state.app_stage = state.app_stage.min(grid);
@@ -272,6 +374,7 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
                             name(title)
                         },
                         icon,
+                        state.artwork.get(title),
                         selected,
                     );
                     if selected
@@ -307,7 +410,15 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
                     Layout::top_down(Align::Center),
                     |ui| {
                         let title = name(&app.package_name);
-                        if tile(ui, &title, None, false).clicked() {
+                        if tile(
+                            ui,
+                            &title,
+                            None,
+                            state.artwork.get(&app.package_name),
+                            false,
+                        )
+                        .clicked()
+                        {
                             state.app_stage = index + 1;
                         }
                         ui.add(Label::new(title).truncate())
@@ -387,56 +498,7 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     ui.advance_cursor_after_rect(rect);
     ui.add_space(LG);
     if let Some(app) = current {
-        if app.profile_id == profile {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Share with");
-                for other in state
-                    .profiles
-                    .clone()
-                    .into_iter()
-                    .filter(|v| v.id != profile)
-                {
-                    let pm = PackageManager::new();
-                    match pm.is_shared(&state.db, &app.package_name, &other.id) {
-                        Ok(mut grant) => {
-                            if ui.checkbox(&mut grant, &other.name).changed() {
-                                if let Err(err) = pm.share_app(
-                                    &state.db,
-                                    &profile,
-                                    &app.package_name,
-                                    &other.id,
-                                    grant,
-                                ) {
-                                    state.set_status(true, err.to_string());
-                                }
-                            }
-                        }
-                        Err(err) => state.set_status(true, err.to_string()),
-                    }
-                }
-                if theme::danger_button(ui, "Remove").clicked() {
-                    state.confirm_remove = Some(app.package_name);
-                }
-            });
-            ui.label(
-                RichText::new(
-                    "Share the APK only. Each Android user needs the same package installed.",
-                )
-                .size(SMALL)
-                .color(TEXT_MUTED),
-            );
-        } else {
-            if theme::secondary_button(ui,"Enable for this Android user").on_hover_text("Reuse the owner's installed package on this guest. Android keeps user data separate.").clicked(){
-                match PackageManager::new().enable_shared(&state.db,&state.layout,&profile,&app.package_name){
-                    Ok(())=>state.set_status(false,"Verified the package for this Android user."),
-                    Err(e)=>state.set_status(true,e.to_string())
-                }
-            }
-            ui.label(format!(
-                "Shared by {}. Updates and removal stay with the owner.",
-                app.profile_id
-            ));
-        }
+        management(ui, state, app);
     } else {
         ui.columns(2, |cols| {
             for (col, tab, title, detail) in [
@@ -492,4 +554,62 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
         });
     }
     remove_dialog(ui, state);
+}
+
+fn management(
+    ui: &mut Ui,
+    state: &mut LauncherState,
+    app: application_storage::app_storage::AppRecord,
+) {
+    let profile = state.active_profile_id().to_owned();
+    if app.profile_id == profile {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Share with");
+            for other in state
+                .profiles
+                .clone()
+                .into_iter()
+                .filter(|v| v.id != profile)
+            {
+                let pm = PackageManager::new();
+                match pm.is_shared(&state.db, &app.package_name, &other.id) {
+                    Ok(mut grant) => {
+                        if ui.checkbox(&mut grant, &other.name).changed() {
+                            if let Err(err) = pm.share_app(
+                                &state.db,
+                                &profile,
+                                &app.package_name,
+                                &other.id,
+                                grant,
+                            ) {
+                                state.set_status(true, err.to_string());
+                            }
+                        }
+                    }
+                    Err(err) => state.set_status(true, err.to_string()),
+                }
+            }
+            if theme::danger_button(ui, "Remove").clicked() {
+                state.confirm_remove = Some(app.package_name);
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Share the APK only. Each Android user needs the same package installed.",
+            )
+            .size(SMALL)
+            .color(TEXT_MUTED),
+        );
+    } else {
+        if theme::secondary_button(ui,"Enable for this Android user").on_hover_text("Reuse the owner's installed package on this guest. Android keeps user data separate.").clicked(){
+                match PackageManager::new().enable_shared(&state.db,&state.layout,&profile,&app.package_name){
+                    Ok(())=>state.set_status(false,"Verified the package for this Android user."),
+                    Err(e)=>state.set_status(true,e.to_string())
+                }
+            }
+        ui.label(format!(
+            "Shared by {}. Updates and removal stay with the owner.",
+            app.profile_id
+        ));
+    }
 }
