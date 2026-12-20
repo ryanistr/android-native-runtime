@@ -1,0 +1,410 @@
+use crate::args::require_flag_value;
+use crate::commands::print_output;
+use crate::context::CliContext;
+use crate::error::CliError;
+use application_storage::db::StateDb;
+use module_engine::customize::CustomizeConfig;
+use module_engine::hooks::{
+    merge_system_props, run_post_fs_data_hooks, run_service_hooks, BootHookGuard,
+};
+use module_engine::module_prop::ModuleStructure;
+use module_engine::recovery::RecoveryManager;
+use module_engine::registry::ModuleRegistry;
+use module_engine::resolver::{resolve_modules, ModuleNode};
+use root_manager::policy_store::RootPolicyStore;
+use root_manager::server::RootRpcServer;
+use root_manager::service::RootManagerService;
+use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
+use runtime_core::proto::host_socket_path;
+use runtime_core::sandbox::SandboxConfig;
+use serde_json::json;
+use std::fs;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn daemon_pid_path(ctx: &CliContext) -> PathBuf {
+    ctx.layout.runtime_dir().join("daemon.pid")
+}
+
+fn is_daemon_running() -> bool {
+    let sock = host_socket_path();
+    sock.exists() && UnixStream::connect(&sock).is_ok()
+}
+
+pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("");
+    match sub {
+        "start" => cmd_start(json_mode),
+        "stop" => cmd_stop(json_mode),
+        "status" => cmd_status(json_mode),
+        "config" => cmd_config(&args[1..], json_mode),
+        "_daemon" => cmd_daemon(),
+        "" => Err(CliError::Validation(
+            "missing runtime subcommand (start|stop|status|config)".to_string(),
+        )),
+        other => Err(CliError::Validation(format!(
+            "unknown runtime subcommand '{other}'"
+        ))),
+    }
+}
+
+fn cmd_start(json_mode: bool) -> Result<(), CliError> {
+    let mut ctx = CliContext::open()?;
+    let profile_id = ctx.active_profile_id().to_string();
+
+    let root_enabled = RootPolicyStore::new(&ctx.db)
+        .is_root_enabled(&profile_id)
+        .unwrap_or(false);
+
+    // Resolve enabled modules for this profile
+    let registry = ModuleRegistry::new();
+    let installed = registry.list_modules(&ctx.db, &profile_id)?;
+    let mut nodes = Vec::new();
+    let mut active_ids = Vec::new();
+
+    for rec in &installed {
+        if rec.enabled {
+            active_ids.push(rec.id.clone());
+        }
+        let mod_dir = ModuleRegistry::profile_module_dir(&ctx.layout, &profile_id, &rec.id)?;
+        let sys_files = if mod_dir.join("module.prop").is_file() {
+            ModuleStructure::inspect(&mod_dir)?.system_files
+        } else {
+            Vec::new()
+        };
+        nodes.push(ModuleNode {
+            id: rec.id.clone(),
+            dependencies: rec.dependencies.clone(),
+            conflicts: rec.conflicts.clone(),
+            enabled: rec.enabled,
+            system_files: sys_files,
+        });
+    }
+
+    let ordered_ids = match resolve_modules(&nodes) {
+        Ok(order) => order,
+        Err(err) => {
+            trigger_safe_mode(&mut ctx, &profile_id, active_ids, root_enabled, &err.to_string())?;
+            return Err(CliError::BootFailure(format!(
+                "module resolution failed, Safe Mode triggered: {err}"
+            )));
+        }
+    };
+
+    // Execute boot-stage module hooks once per runtime boot
+    let mut guard = BootHookGuard::new();
+    let customize_cfg = CustomizeConfig::default();
+
+    let hook_res: Result<(), String> = (|| {
+        merge_system_props(&ctx.layout, &profile_id, &ordered_ids, &mut guard, false)
+            .map_err(|e| format!("system.prop merge failed: {e}"))?;
+        let post_fs = run_post_fs_data_hooks(
+            &ctx.layout,
+            &profile_id,
+            &ordered_ids,
+            &mut guard,
+            false,
+            &customize_cfg,
+        )
+        .map_err(|e| format!("post-fs-data.sh failed: {e}"))?;
+        for (mod_id, out) in post_fs {
+            if out.status_code != 0 {
+                return Err(format!(
+                    "post-fs-data.sh for '{mod_id}' exited with code {}",
+                    out.status_code
+                ));
+            }
+        }
+        let svc = run_service_hooks(
+            &ctx.layout,
+            &profile_id,
+            &ordered_ids,
+            &mut guard,
+            false,
+            &customize_cfg,
+        )
+        .map_err(|e| format!("service.sh failed: {e}"))?;
+        for (mod_id, out) in svc {
+            if out.status_code != 0 {
+                return Err(format!(
+                    "service.sh for '{mod_id}' exited with code {}",
+                    out.status_code
+                ));
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(reason) = hook_res {
+        trigger_safe_mode(&mut ctx, &profile_id, active_ids, root_enabled, &reason)?;
+        return Err(CliError::BootFailure(format!(
+            "runtime boot hook failed, Safe Mode triggered: {reason}"
+        )));
+    }
+
+    // Spawn daemon if not already listening
+    let sock_path = host_socket_path();
+    if !is_daemon_running() {
+        let exe = std::env::current_exe()?;
+        let child = Command::new(exe)
+            .args(["runtime", "_daemon"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let pid_path = daemon_pid_path(&ctx);
+        if let Some(parent) = pid_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&pid_path, child.id().to_string())?;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if UnixStream::connect(&sock_path).is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        if UnixStream::connect(&sock_path).is_err() {
+            return Err(CliError::BootFailure(format!(
+                "daemon failed to bind socket at {}",
+                sock_path.display()
+            )));
+        }
+    }
+
+    ctx.root_cfg.pending_restart = false;
+    ctx.root_cfg.safe_mode = false;
+    ctx.save_root_cfg()?;
+
+    let payload = json!({
+        "running": true,
+        "state": "running",
+        "active_profile": profile_id,
+        "root_enabled": root_enabled,
+        "pending_restart": ctx.root_cfg.pending_restart,
+        "safe_mode": ctx.root_cfg.safe_mode,
+        "socket_path": sock_path.display().to_string(),
+    });
+    print_output(
+        json_mode,
+        &payload,
+        &format!("Runtime started (profile: {profile_id}, socket: {})", sock_path.display()),
+    );
+    Ok(())
+}
+
+fn trigger_safe_mode(
+    ctx: &mut CliContext,
+    profile_id: &str,
+    active_modules: Vec<String>,
+    root_enabled: bool,
+    reason: &str,
+) -> Result<(), CliError> {
+    RecoveryManager::create_safe_mode_snapshot(
+        &ctx.db,
+        profile_id,
+        active_modules,
+        root_enabled,
+        reason,
+    )?;
+    ctx.root_cfg.safe_mode = true;
+    ctx.save_root_cfg()?;
+    Ok(())
+}
+
+fn cmd_daemon() -> Result<(), CliError> {
+    let ctx = CliContext::open()?;
+    let layout = ctx.layout.clone();
+    drop(ctx.db);
+
+    let db = StateDb::open(&layout.state_db_path())?;
+    let service = Arc::new(RootManagerService::new(layout.clone(), db)?);
+    let sock_path = host_socket_path();
+    let server = RootRpcServer::bind(&sock_path, service)?;
+
+    let pid_path = layout.runtime_dir().join("daemon.pid");
+    if let Some(parent) = pid_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&pid_path, std::process::id().to_string());
+
+    server.serve()?;
+    Ok(())
+}
+
+fn cmd_stop(json_mode: bool) -> Result<(), CliError> {
+    let ctx = CliContext::open()?;
+    let pid_path = daemon_pid_path(&ctx);
+    let mut stopped_pid: Option<i32> = None;
+
+    if pid_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pid_path) {
+            if let Ok(pid) = raw.trim().parse::<i32>() {
+                if pid > 0 {
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                    stopped_pid = Some(pid);
+                    for _ in 0..40 {
+                        let alive = unsafe { libc::kill(pid, 0) } == 0;
+                        if !alive {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(&pid_path);
+    }
+
+    let sock_path = host_socket_path();
+    if sock_path.exists() {
+        let _ = fs::remove_file(&sock_path);
+    }
+
+    let payload = json!({
+        "running": false,
+        "state": "stopped",
+        "stopped_pid": stopped_pid,
+    });
+    print_output(json_mode, &payload, "Runtime stopped");
+    Ok(())
+}
+
+fn cmd_status(json_mode: bool) -> Result<(), CliError> {
+    let ctx = CliContext::open()?;
+    let profile_id = ctx.active_profile_id().to_string();
+    let running = is_daemon_running();
+    let root_enabled = if ctx.root_cfg.safe_mode {
+        false
+    } else {
+        RootPolicyStore::new(&ctx.db)
+            .is_root_enabled(&profile_id)
+            .unwrap_or(false)
+    };
+
+    let state = if ctx.root_cfg.safe_mode {
+        "safe_mode"
+    } else if running {
+        "running"
+    } else {
+        "stopped"
+    };
+
+    let sandbox = SandboxConfig::default();
+    let payload = json!({
+        "running": running,
+        "state": state,
+        "active_profile": profile_id,
+        "root_enabled": root_enabled,
+        "pending_restart": ctx.root_cfg.pending_restart,
+        "safe_mode": ctx.root_cfg.safe_mode,
+        "sandbox": {
+            "userns": sandbox.enable_userns,
+            "mountns": sandbox.enable_mountns,
+            "no_new_privs": sandbox.no_new_privs,
+            "drop_caps": sandbox.drop_caps,
+            "blocked_syscalls": sandbox.blocked_syscalls,
+        },
+        "hardware": ctx.hw_cfg,
+    });
+    print_output(
+        json_mode,
+        &payload,
+        &format!(
+            "state={state} running={running} profile={profile_id} root_enabled={root_enabled} pending_restart={} safe_mode={}",
+            ctx.root_cfg.pending_restart, ctx.root_cfg.safe_mode
+        ),
+    );
+    Ok(())
+}
+
+fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let mut ctx = CliContext::open()?;
+    let mut i = 0;
+    let mut changed = false;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--spoof-play-integrity" => {
+                AntiCheatPolicyGate::evaluate(PolicyAction::IntegritySpoof)?;
+            }
+            "--gpu-backend" => {
+                let val = require_flag_value(args, &mut i, "--gpu-backend")?;
+                ctx.hw_cfg.gpu_backend = val;
+                changed = true;
+            }
+            "--fps-limit" => {
+                let val = require_flag_value(args, &mut i, "--fps-limit")?;
+                ctx.hw_cfg.fps_limit = val
+                    .parse::<u32>()
+                    .map_err(|_| CliError::Validation(format!("invalid --fps-limit '{val}'")))?;
+                changed = true;
+            }
+            "--cpu-cores" => {
+                let val = require_flag_value(args, &mut i, "--cpu-cores")?;
+                ctx.hw_cfg.cpu_cores = val
+                    .parse::<u32>()
+                    .map_err(|_| CliError::Validation(format!("invalid --cpu-cores '{val}'")))?;
+                changed = true;
+            }
+            "--memory-mb" => {
+                let val = require_flag_value(args, &mut i, "--memory-mb")?;
+                ctx.hw_cfg.memory_mb = val
+                    .parse::<u32>()
+                    .map_err(|_| CliError::Validation(format!("invalid --memory-mb '{val}'")))?;
+                changed = true;
+            }
+            "--resolution" => {
+                let val = require_flag_value(args, &mut i, "--resolution")?;
+                if !val.contains('x') {
+                    return Err(CliError::Validation(format!(
+                        "invalid --resolution '{val}' (expected WxH)"
+                    )));
+                }
+                ctx.hw_cfg.resolution = val;
+                changed = true;
+            }
+            "--dpi" => {
+                let val = require_flag_value(args, &mut i, "--dpi")?;
+                ctx.hw_cfg.dpi = val
+                    .parse::<u32>()
+                    .map_err(|_| CliError::Validation(format!("invalid --dpi '{val}'")))?;
+                changed = true;
+            }
+            other => {
+                return Err(CliError::Validation(format!(
+                    "unknown runtime config flag '{other}'"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    if changed {
+        ctx.save_hw_cfg()?;
+    }
+
+    print_output(
+        json_mode,
+        &ctx.hw_cfg,
+        &format!(
+            "gpu_backend={} fps_limit={} cpu_cores={} memory_mb={} resolution={} dpi={}",
+            ctx.hw_cfg.gpu_backend,
+            ctx.hw_cfg.fps_limit,
+            ctx.hw_cfg.cpu_cores,
+            ctx.hw_cfg.memory_mb,
+            ctx.hw_cfg.resolution,
+            ctx.hw_cfg.dpi
+        ),
+    );
+    Ok(())
+}

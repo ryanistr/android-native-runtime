@@ -1,0 +1,19 @@
+[package]
+name = "package-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "APK and split-APK/XAPK package manager, signature verifier, decoupled update engine, and PMS library sync for android-native-runtime"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+application-storage = { path = "../application-storage" }
+translation-cache = { path = "../translation-cache" }
+module-engine = { path = "../module-engine" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+tempfile.workspace = true

@@ -8,6 +8,11 @@ members = [
     "crates/native-bridge",
     "crates/graphics-bridge",
     "crates/input-bridge",
+    "crates/root-manager",
+    "crates/anr-su",
+    "crates/module-engine",
+    "crates/package-manager",
+    "crates/anr-cli",
 ]
 
 [workspace.package]

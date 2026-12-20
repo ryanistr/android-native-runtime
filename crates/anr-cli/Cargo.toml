@@ -1,0 +1,42 @@
+[package]
+name = "anr-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified CLI (anr) for android-native-runtime"
+
+[[bin]]
+name = "anr"
+path = "src/main.rs"
+
+[[test]]
+name = "module_validation"
+path = "../../tests/module_validation.rs"
+
+[[test]]
+name = "package_and_cache"
+path = "../../tests/package_and_cache.rs"
+
+[[test]]
+name = "cli_contracts"
+path = "../../tests/cli_contracts.rs"
+
+[dependencies]
+runtime-core = { path = "../runtime-core" }
+application-storage = { path = "../application-storage" }
+translation-cache = { path = "../translation-cache" }
+binary-translator = { path = "../binary-translator" }
+root-manager = { path = "../root-manager" }
+anr-su = { path = "../anr-su" }
+module-engine = { path = "../module-engine" }
+package-manager = { path = "../package-manager" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

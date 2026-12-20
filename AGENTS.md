@@ -5,8 +5,8 @@ This file defines mandatory engineering rules, security boundaries, and interfac
 ## 1. Status Discipline (Implemented vs. Planned)
 
 Always clearly distinguish:
-- **Implemented (M1):** `crates/runtime-core`, `crates/application-storage`, documentation, and ADRs.
-- **Proposed / Planned (M2–M5):** `binary-translator`, `native-bridge`, `translation-cache`, `graphics-bridge`, `input-bridge`, `root-manager`, `anr-su`, `module-engine`, `package-manager`, `anr-cli`, `launcher`, `packaging`.
+- **Implemented (M1–M4):** `crates/runtime-core`, `crates/application-storage`, `crates/translation-cache`, `crates/binary-translator`, `crates/native-bridge`, `crates/graphics-bridge`, `crates/input-bridge`, `crates/root-manager`, `crates/anr-su`, `crates/module-engine`, `crates/package-manager`, `crates/anr-cli`, documentation, and ADRs.
+- **Proposed / Planned (M5):** `launcher`, `packaging`.
 
 Never fabricate benchmark numbers, compatibility test results, or claims for unimplemented components.
 
@@ -18,7 +18,7 @@ Never fabricate benchmark numbers, compatibility test results, or claims for uni
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
 5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Each active runtime profile runs a single persistent, shared headless Android userspace managed by the Rust daemon (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
 6. **Minimal Headless Android Distribution (`F-60`):** Strip Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
-7. **External GMS Provisioning Policy (`F-61`, Planned M3):** Never commit proprietary Google binaries (GMS, Play Store, GSF, DroidGuard) to the repository. External provisioning only; share GMS processes across apps in the same runtime instance without spoofing or fabricating attestation verdicts.
+7. **External GMS Provisioning & Public Repo Policy (`F-61`, Implemented M3–M4):** Public repository hosting is permitted (per user's explicit override). However, NEVER commit proprietary binaries, APKs, Google binaries (GMS, Play Store, GSF, DroidGuard), or credentials to the repository. External provisioning only; share GMS processes across apps in the same runtime instance without spoofing or fabricating attestation verdicts.
 
 ## 3. Interface Contracts
 

@@ -25,6 +25,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "anr-cli"
+version = "0.1.0"
+dependencies = [
+ "anr-su",
+ "application-storage",
+ "binary-translator",
+ "chrono",
+ "libc",
+ "module-engine",
+ "package-manager",
+ "root-manager",
+ "runtime-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "translation-cache",
+]
+
+[[package]]
+name = "anr-su"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "runtime-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "application-storage"
 version = "0.1.0"
 dependencies = [
@@ -295,6 +328,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "module-engine"
+version = "0.1.0"
+dependencies = [
+ "application-storage",
+ "chrono",
+ "runtime-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "native-bridge"
 version = "0.1.0"
 dependencies = [
@@ -318,6 +366,22 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "package-manager"
+version = "0.1.0"
+dependencies = [
+ "application-storage",
+ "chrono",
+ "module-engine",
+ "runtime-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "translation-cache",
+]
 
 [[package]]
 name = "pin-project-lite"
@@ -354,6 +418,22 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "root-manager"
+version = "0.1.0"
+dependencies = [
+ "application-storage",
+ "chrono",
+ "libc",
+ "runtime-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "runtime-core"
