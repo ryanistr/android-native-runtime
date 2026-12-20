@@ -11,6 +11,8 @@ use translation_cache::TranslationCacheError;
 
 #[derive(Debug, Error)]
 pub enum PackageError {
+    #[error("Android guest unavailable or launch unconfirmed: {0}")]
+    Guest(String),
     #[error("validation error: {0}")]
     Validation(String),
     #[error("policy violation: {0}")]
@@ -44,6 +46,7 @@ pub enum PackageError {
 impl PackageError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
+            Self::Guest(_) => ExitCode::IpcUnreachable,
             Self::PolicyViolation(_) | Self::Policy(_) => ExitCode::PolicyViolation,
             Self::DependencyOrCollision(_) => ExitCode::DependencyOrCollision,
             Self::Module(m) => m.exit_code(),

@@ -105,8 +105,9 @@ fn apps_install_launch_shortcut_and_remove() {
     assert_eq!(state.apps.len(), 1);
     assert_eq!(state.apps[0].package_name, "com.anr.launcher.test");
 
-    state.launch_app("com.anr.launcher.test").unwrap();
-    assert_eq!(state.daemon.state(), &DaemonState::Active);
+    let error = state.launch_app("com.anr.launcher.test").unwrap_err();
+    assert!(error.to_string().contains("adb-serial"));
+    assert!(state.daemon.active_sessions().is_empty());
 
     // Shortcut generation into temp XDG_DATA_HOME
     let prev_xdg = std::env::var_os("XDG_DATA_HOME");

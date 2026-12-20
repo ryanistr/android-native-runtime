@@ -5,11 +5,11 @@ use application_storage::profile::{ProfileError, ProfileKind, ProfileManager, Pr
 use application_storage::snapshot::{
     SnapshotError, SnapshotKind, SnapshotManifest, SnapshotRecord, SnapshotStore,
 };
-use binary_translator::{build_minimal_elf64_aarch64, HybridTranslator, TranslatorConfig, TranslatorError};
+use binary_translator::TranslatorError;
 use graphics_bridge::{
     probe_gpu_diagnostics, GpuDiagnosticsReport, GpuSelection, GraphicsApi, GraphicsConfig,
 };
-use input_bridge::{AppWindowConfig, FpsLimiter, InputBridgeError, WindowMode};
+use input_bridge::{FpsLimiter, InputBridgeError};
 use module_engine::customize::CustomizeConfig;
 use module_engine::error::ModuleError;
 use module_engine::hooks::{
@@ -34,7 +34,7 @@ use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use translation_cache::{TranslationBackend, TranslationCacheError, TranslationCacheStore};
+use translation_cache::{TranslationBackend, TranslationCacheError};
 
 #[derive(Debug, Error)]
 pub enum LauncherError {
@@ -654,63 +654,13 @@ impl LauncherState {
     }
 
     pub fn launch_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
-        let pm = PackageManager::new();
-        let app = pm
-            .get_app(&self.db, &self.layout, pkg)?
-            .ok_or_else(|| LauncherError::Validation(format!("package '{pkg}' not installed")))?;
-
-        let backend = self.hw_cfg.parse_translator_backend();
-        let cache = TranslationCacheStore::new(&self.db, &self.layout);
-        let translator = HybridTranslator::new(TranslatorConfig {
-            backend,
-            ..Default::default()
-        })?;
-
-        let native_libs = PackageManager::read_native_libs_manifest(&self.layout, pkg)?;
-        let mut code = Vec::new();
-        code.extend_from_slice(&0xD280_0540u32.to_le_bytes()); // MOVZ X0, #42
-        if let Some(first_lib) = native_libs.values().next() {
-            let tag = first_lib
-                .sha256
-                .as_bytes()
-                .iter()
-                .take(4)
-                .fold(0u16, |acc, &b| acc.wrapping_add(b as u16))
-                & 0x0fff;
-            let add_insn = 0x9100_0000u32 | ((tag as u32) << 10);
-            code.extend_from_slice(&add_insn.to_le_bytes());
-        }
-        code.extend_from_slice(&0xD65F_03C0u32.to_le_bytes()); // RET
-        let elf_bytes = build_minimal_elf64_aarch64(0x40_0000, &code);
-        let translation = translator.translate_elf(&app.package_name, &elf_bytes, &cache)?;
-
-        // Ensure daemon is Ready/Active when launching an app.
-        if matches!(self.daemon.state(), DaemonState::Stopped | DaemonState::SafeMode) {
-            self.start_runtime()?;
-        }
-        let pid = 10000 + (self.daemon.active_sessions().len() as u32) + 1;
-        let _ = self.daemon.start_session(&app.package_name, pid, 1);
-
-        let win_cfg = AppWindowConfig {
-            package_name: app.package_name.clone(),
-            title: app.package_name.clone(),
-            width: 1280,
-            height: 720,
-            mode: WindowMode::Windowed,
-            capture_cursor: false,
-            allow_resize: true,
-        };
-        win_cfg.validate()?;
-
-        self.set_status(
-            false,
-            format!(
-                "Launched '{}' (cache_hit={}, backend={}, pid={pid})",
-                app.package_name,
-                translation.cache_hit,
-                backend.as_str()
-            ),
-        );
+        let activity = PackageManager::new().launch_app(
+            &self.db,
+            &self.layout,
+            self.active_profile_id(),
+            pkg,
+        )?;
+        self.set_status(false, format!("Android confirmed activity '{activity}'"));
         Ok(())
     }
 

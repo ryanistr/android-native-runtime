@@ -4,7 +4,17 @@ use application_storage::db::StateDb;
 use application_storage::layout::StorageLayout;
 use common::{write_zip, TestHarness};
 use std::fs;
-use translation_cache::TranslationCacheStore;
+use translation_cache::{CacheKeyParams, TranslationBackend, TranslationCacheStore};
+
+fn seed_cache(h: &TestHarness, pkg: &str) {
+    let layout = StorageLayout::new(h.data_home.join("android-native-runtime"));
+    let db = StateDb::open(&layout.state_db_path()).unwrap();
+    let cache = TranslationCacheStore::new(&db, &layout);
+    assert_eq!(cache.stats().unwrap().entry_count, 0);
+    let key = CacheKeyParams::new(pkg, "a".repeat(64), "arm64-v8a", TranslationBackend::HybridAot);
+    cache.put(&key, b"test artifact").unwrap();
+    assert!(cache.get(&key).unwrap().is_some());
+}
 
 #[test]
 fn split_apk_install_launch_cache_and_update_invalidation() {
@@ -53,17 +63,11 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
         .join("android-native-runtime/applications/com.anr.hsr/apk/base.apk");
     assert_eq!(fs::read(&stored_base).unwrap(), fs::read(&base_v1).unwrap());
 
-    // 2. Launch populates translation_cache via HybridTranslator
-    let (code, launch1, _) = h.run_anr_json(&["app", "launch", "com.anr.hsr"]);
-    assert_eq!(code, 0);
-    assert_eq!(launch1["launched"], true);
-    assert_eq!(launch1["cache_hit"], false);
-
-    // Second launch hits the warm cache
-    let (code, launch2, _) = h.run_anr_json(&["app", "launch", "com.anr.hsr"]);
-    assert_eq!(code, 0);
-    assert_eq!(launch2["cache_hit"], true);
-    assert_eq!(launch2["cache_key"], launch1["cache_key"]);
+    // An imported APK alone cannot establish Android execution.
+    let (code, result, _) = h.run_anr_json(&["app", "launch", "com.anr.hsr"]);
+    assert_eq!(code, 6);
+    assert_ne!(result["launched"], true);
+    seed_cache(&h, "com.anr.hsr");
 
     // Verify translation_cache table has entry
     let layout = StorageLayout::new(h.data_home.join("android-native-runtime"));
@@ -198,9 +202,7 @@ fn adv_pm_01_incremental_cache_update() {
     ]);
     assert_eq!(code, 0);
 
-    let (code, launch1, _) = h.run_anr_json(&["app", "launch", "com.anr.advpm01"]);
-    assert_eq!(code, 0);
-    assert_eq!(launch1["cache_hit"], false);
+    seed_cache(&h, "com.anr.advpm01");
 
     let base_v2 = h.work_path("adv_base_v2.apk");
     write_zip(
@@ -340,3 +342,47 @@ fn adv_pkg_01_packaging_metadata_and_script_hardening() {
 }
 
 
+
+#[test]
+fn launch_requires_confirmation_from_selected_guest() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let h = TestHarness::new();
+    let apk = h.work_path("example.apk");
+    write_zip(&apk, &[
+        ("AndroidManifest.xml", br#"<manifest package="org.example" android:versionCode="1" android:versionName="1"/>"#),
+        ("META-INF/CERT.RSA", b"TEST-CERT"),
+    ]);
+    let (code, result, _) = h.run_anr_json(&["app", "install", apk.to_str().unwrap()]);
+    assert_eq!(code, 0, "{result}");
+    let root = h.data_home.join("android-native-runtime");
+    fs::write(root.join("profiles/default/adb-serial"), "test-guest\n").unwrap();
+    let adb = h.work_path("adb");
+    fs::write(&adb, r#"#!/bin/sh
+[ "$*" = "-s test-guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
+echo 'Status: ok'
+echo 'Activity: org.example/.Main'
+exit "$TEST_EXIT"
+"#).unwrap();
+    fs::set_permissions(&adb, fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = |exit: &str| {
+        Command::new(TestHarness::anr_bin())
+            .args(["--json", "app", "launch", "org.example"])
+            .env_remove("ANR_DATA_DIR")
+            .env("XDG_DATA_HOME", &h.data_home)
+            .env("XDG_RUNTIME_DIR", &h.runtime_dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", adb.parent().unwrap().display()))
+            .env("TEST_EXIT", exit)
+            .output()
+            .unwrap()
+    };
+    let out = launch("0");
+    assert!(out.status.success(), "{out:?}");
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["launched"], true);
+    assert_eq!(result["activity"], "org.example/.Main");
+    assert_eq!(launch("1").status.code(), Some(6));
+    assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
+    assert_eq!(launch("0").status.code(), Some(3));
+}

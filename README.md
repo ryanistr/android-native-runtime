@@ -3,9 +3,9 @@
 A general-purpose Android application and gaming compatibility runtime for Linux `x86_64`, combining containerized Android execution, hybrid AOT/JIT ARM64-to-x86-64 binary translation, native GPU/input bridges, isolated application and profile storage, and a clean-room integrated root and systemless module management subsystem.
 
 > [!NOTE]
-> **Implementation Status:** This repository is currently at **Milestone M1 (Repo, Docs, Storage & Sandbox Core)**. `crates/runtime-core` and `crates/application-storage` are implemented and tested. Crates for binary translation, graphics/input bridges, root/module daemons, package management, CLI, and the `egui` desktop launcher are **Proposed / Planned (M2–M5)**.
+> **Implementation status** — The workspace contains 13 Rust crates. App launch requires a [configured Android guest](docs/COMPATIBILITY.md#5-launch-on-a-configured-android-guest) with the package installed. Local APK import alone cannot run Android apps.
 
-## Architecture Overview
+## Target architecture
 
 ```text
 anr-launcher (egui, M5) / anr (CLI, M4)
@@ -14,13 +14,13 @@ anr-launcher (egui, M5) / anr (CLI, M4)
 Host Runtime Orchestrator
   ├── runtime-core (M1: namespaces, seccomp-bpf, cap-drop, OverlayFS, lifecycle, policy)
   ├── application-storage (M1: ~/.local/share/android-native-runtime/, SQLite state.db)
-  ├── root-manager / module-engine (M3, Planned)
-  └── package-manager (M4, Planned)
+  ├── root-manager / module-engine (M3)
+  └── package-manager (M4)
   │
   ▼  [CLONE_NEWUSER + CLONE_NEWNS + PR_SET_NO_NEW_PRIVS + cap-drop + seccomp-bpf + OverlayFS]
 Android Container
-  ├── anr-su / rootsvc + boot hooks (M3, Planned)
-  └── binary-translator / native-bridge / graphics-bridge / input-bridge (M2, Planned)
+  ├── anr-su / rootsvc + boot hooks (M3)
+  └── binary-translator / native-bridge / graphics-bridge / input-bridge (M2)
 ```
 
 ## Milestone Status
@@ -28,10 +28,10 @@ Android Container
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
 | **M1** | Repo, Docs, ADRs, `runtime-core`, `application-storage` | **Implemented (M1)** |
-| **M2** | `binary-translator`, `native-bridge`, `translation-cache`, `graphics-bridge`, `input-bridge`, benchmark harness | Proposed / Planned |
-| **M3** | `root-manager`, `anr-su`, `module-engine`, Play Integrity & compat diagnostics | Proposed / Planned |
-| **M4** | `package-manager`, `anr-cli` (`anr`), e2e validation suite | Proposed / Planned |
-| **M5** | `launcher` (`anr-launcher` egui), Linux `.deb` / `.tar.gz` packaging | Proposed / Planned |
+| **M2** | `binary-translator`, `native-bridge`, `translation-cache`, `graphics-bridge`, `input-bridge`, benchmark harness | Crates present |
+| **M3** | `root-manager`, `anr-su`, `module-engine`, Play Integrity & compat diagnostics | Crates present |
+| **M4** | `package-manager`, `anr-cli` (`anr`), e2e validation suite | CLI and repository tests present |
+| **M5** | `launcher` (`anr-launcher` egui), Linux `.deb` / `.tar.gz` packaging | Launcher and packaging scripts present |
 
 ## Workspace Layout
 
