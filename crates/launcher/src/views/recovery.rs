@@ -3,18 +3,20 @@ use crate::theme::{self, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNIN
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    ui.heading(egui::RichText::new("Recovery & Safe Mode").color(TEXT_PRIMARY).size(19.0));
-    ui.label(
-        egui::RichText::new("F-56 · Toggle/reset Safe Mode, create manual snapshots, and one-click rollback.")
-            .color(TEXT_MUTED)
-            .size(12.5),
+    theme::heading(
+        ui,
+        "Recovery & Safe Mode",
+        "F-56 · Toggle/reset Safe Mode, create manual snapshots, and one-click rollback.",
     );
-    ui.add_space(8.0);
 
     // Safe Mode Card
-    theme::card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Safe Mode Status:").strong().color(TEXT_PRIMARY));
+    theme::card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Safe Mode Status:")
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
             if state.root_cfg.safe_mode {
                 theme::status_badge(ui, "SAFE MODE ACTIVE", WARNING, WARNING_SOFT);
             } else {
@@ -27,32 +29,38 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                             state.set_status(true, e.to_string());
                         }
                     }
-                } else if ui.button("Enter Safe Mode").clicked() {
+                } else if theme::secondary_button(ui, "Enter Safe Mode").clicked() {
                     if let Err(e) = state.toggle_safe_mode(true) {
                         state.set_status(true, e.to_string());
                     }
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(theme::XS);
         ui.label(
-            egui::RichText::new("In Safe Mode, module overlays, boot hooks, and controlled root are bypassed.")
-                .size(12.0)
-                .color(TEXT_MUTED),
+            egui::RichText::new(
+                "In Safe Mode, module overlays, boot hooks, and controlled root are bypassed.",
+            )
+            .size(theme::SMALL)
+            .color(TEXT_MUTED),
         );
     });
 
-    ui.add_space(10.0);
+    ui.add_space(theme::LG);
 
     // Create Snapshot Card
-    theme::card_frame().show(ui, |ui| {
-        ui.label(egui::RichText::new("Create Manual Snapshot").strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
+    theme::card(ui, |ui| {
+        ui.label(
+            egui::RichText::new("Create Manual Snapshot")
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(theme::XS);
+        ui.horizontal_wrapped(|ui| {
             ui.label("Notes:");
             ui.add(
-                egui::TextEdit::singleline(&mut state.snapshot_notes_input)
-                    .desired_width(340.0)
+                theme::input(&mut state.snapshot_notes_input)
+                    .desired_width(theme::XXL * 9.)
                     .hint_text("pre-experiment backup"),
             );
             if theme::primary_button(ui, "Create Snapshot").clicked() {
@@ -68,25 +76,28 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(theme::LG);
 
     // Snapshot List & One-Click Rollback
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
         ui.label(
             egui::RichText::new(format!("Snapshots ({})", state.snapshots.len()))
                 .strong()
                 .color(TEXT_PRIMARY),
         );
         if state.snapshots.is_empty() {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("No snapshots recorded for this profile.").color(TEXT_MUTED));
+            ui.add_space(theme::XS);
+            ui.label(
+                egui::RichText::new("No snapshots recorded for this profile.").color(TEXT_MUTED),
+            );
             return;
         }
         let snaps = state.snapshots.clone();
         for s in snaps {
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - theme::XL * 6.).max(theme::XL * 4.));
                     ui.label(
                         egui::RichText::new(format!("{} · [{}]", s.id, s.kind.as_str()))
                             .strong()
@@ -100,7 +111,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                             s.manifest.active_modules,
                             s.manifest.notes.as_deref().unwrap_or("-")
                         ))
-                        .size(11.5)
+                        .monospace()
+                        .size(theme::META)
                         .color(TEXT_MUTED),
                     );
                 });

@@ -1,32 +1,37 @@
 use crate::state::LauncherState;
-use crate::theme::{self, ACCENT, ACCENT_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING, WARNING_SOFT};
+use crate::theme::{
+    self, ACCENT, ACCENT_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+    WARNING_SOFT,
+};
 use application_storage::profile::ProfileKind;
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    ui.heading(egui::RichText::new("Runtime Profiles Switcher & Manager").color(TEXT_PRIMARY).size(19.0));
-    ui.label(
-        egui::RichText::new("F-54 · Switch, create, clone, or delete isolated default/rooted/custom profiles.")
-            .color(TEXT_MUTED)
-            .size(12.5),
+    theme::heading(
+        ui,
+        "Runtime Profiles Switcher & Manager",
+        "F-54 · Switch, create, clone, or delete isolated default/rooted/custom profiles.",
     );
-    ui.add_space(8.0);
 
     // Create / Clone Profile Card
-    theme::card_frame().show(ui, |ui| {
-        ui.label(egui::RichText::new("Create or Clone Profile").strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
+    theme::card(ui, |ui| {
+        ui.label(
+            egui::RichText::new("Create or Clone Profile")
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(theme::XS);
+        ui.horizontal_wrapped(|ui| {
             ui.label("ID:");
             ui.add(
-                egui::TextEdit::singleline(&mut state.new_profile_id)
-                    .desired_width(130.0)
+                theme::input(&mut state.new_profile_id)
+                    .desired_width(theme::XL * 4.)
                     .hint_text("custom-1"),
             );
             ui.label("Name:");
             ui.add(
-                egui::TextEdit::singleline(&mut state.new_profile_name)
-                    .desired_width(160.0)
+                theme::input(&mut state.new_profile_name)
+                    .desired_width(theme::XL * 5.)
                     .hint_text("Custom Gaming"),
             );
             ui.label("Kind:");
@@ -38,8 +43,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 });
             ui.checkbox(&mut state.new_profile_root, "Root");
         });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.add_space(theme::XS);
+        ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Create Profile").clicked() {
                 let id = state.new_profile_id.trim().to_string();
                 let name = if state.new_profile_name.trim().is_empty() {
@@ -62,7 +67,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                         ui.selectable_value(&mut state.clone_source_id, p.id.clone(), &p.id);
                     }
                 });
-            if ui.button("Clone Profile").clicked() {
+            if theme::secondary_button(ui, "Clone Profile").clicked() {
                 let src = state.clone_source_id.clone();
                 let id = state.new_profile_id.trim().to_string();
                 let name = if state.new_profile_name.trim().is_empty() {
@@ -77,10 +82,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(theme::LG);
 
     // Profile List
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
         ui.label(
             egui::RichText::new(format!("Profiles ({})", state.profiles.len()))
                 .strong()
@@ -89,9 +94,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         let profiles = state.profiles.clone();
         for p in profiles {
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width((ui.available_width() - theme::XL * 9.).max(theme::XL * 4.));
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(&p.name).strong().color(TEXT_PRIMARY));
                         ui.label(egui::RichText::new(format!("({})", p.id)).color(TEXT_MUTED));
                         if p.active {
@@ -104,9 +110,14 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                         }
                     });
                     ui.label(
-                        egui::RichText::new(format!("kind: {} · created: {}", p.kind.as_str(), p.created_at))
-                            .size(11.5)
-                            .color(TEXT_MUTED),
+                        egui::RichText::new(format!(
+                            "kind: {} · created: {}",
+                            p.kind.as_str(),
+                            p.created_at
+                        ))
+                        .monospace()
+                        .size(theme::META)
+                        .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

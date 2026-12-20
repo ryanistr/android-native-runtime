@@ -1,10 +1,10 @@
 use crate::state::{LauncherState, NavTab};
-use crate::theme::{
-    self, ACCENT, ACCENT_SOFT, BG_SIDEBAR, BORDER_SUBTLE, DANGER, DANGER_SOFT, SUCCESS,
-    SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING, WARNING_SOFT,
-};
 use crate::views;
-use eframe::egui;
+use crate::{
+    icons,
+    theme::{self, *},
+};
+use eframe::egui::{self, *};
 use root_manager::policy_store::RootDecision;
 use runtime_core::lifecycle::DaemonState;
 use std::collections::BTreeSet;
@@ -38,22 +38,16 @@ impl LauncherApp {
 
     fn render_top_header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_header")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SIDEBAR)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
-            )
+            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin::symmetric(XL,MD)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Android Native Runtime")
-                            .strong()
-                            .size(15.5)
-                            .color(TEXT_PRIMARY),
-                    );
+                    ui.set_min_height(BUTTON);
+                    let (logo,_) = ui.allocate_exact_size(Vec2::splat(XXL),Sense::hover());
+                    icons::mark(ui.painter(),logo.center());
+                    ui.label(RichText::new("Android Native Runtime").font(medium(BODY)));
+                    ui.add_space(MD);
                     ui.separator();
-
+                    ui.add_space(SM);
                     // DaemonState badge
                     let d_state = self.state.daemon.state().clone();
                     let (d_label, d_fg, d_bg) = match d_state {
@@ -91,12 +85,12 @@ impl LauncherApp {
                                 }
                             }
                         } else {
-                            if ui.button("Stop").clicked() {
+                            if theme::secondary_button(ui, "Stop").clicked() {
                                 if let Err(e) = self.state.stop_runtime() {
                                     self.state.set_status(true, e.to_string());
                                 }
                             }
-                            if ui.button("Restart").clicked() {
+                            if theme::secondary_button(ui, "Restart").clicked() {
                                 if let Err(e) = self.state.restart_runtime() {
                                     self.state.set_status(true, e.to_string());
                                 }
@@ -138,9 +132,9 @@ impl LauncherApp {
                     };
                     theme::banner_frame(bg, fg).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(msg).color(fg));
+                            ui.allocate_ui(vec2(ui.available_width()-XL*5.,BUTTON),|ui|{ui.add(egui::Label::new(egui::RichText::new(&msg).color(fg)).truncate()).on_hover_text(msg);});
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Dismiss").clicked() {
+                                if theme::secondary_button(ui, "Dismiss").clicked() {
                                     self.state.status_banner = None;
                                 }
                             });
@@ -153,47 +147,107 @@ impl LauncherApp {
     fn render_sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("sidebar_nav")
             .resizable(false)
-            .exact_width(220.0)
+            .exact_width(XL * 11.)
             .frame(
-                egui::Frame::none()
-                    .fill(BG_SIDEBAR)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::same(12.0)),
+                Frame::none()
+                    .fill(BG_BASE)
+                    .inner_margin(Margin::symmetric(MD, LG)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("NAVIGATION")
-                        .size(11.0)
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(6.0);
-
-                for tab in NavTab::ALL {
-                    let selected = self.state.active_tab == tab;
-                    let text = format!("{}  ·  {}", tab.feature_tag(), tab.label());
-                    let resp = ui.add_sized(
-                        [196.0, 32.0],
-                        egui::SelectableLabel::new(
-                            selected,
-                            egui::RichText::new(text).color(if selected {
+                ui.spacing_mut().item_spacing.y = XS;
+                ui.horizontal(|ui| {
+                    ui.add_space(MD);
+                    ui.label(
+                        RichText::new("NAVIGATION")
+                            .monospace()
+                            .size(META)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.add_space(SM);
+                ScrollArea::vertical()
+                    .id_salt("navigation")
+                    .max_height((ui.available_height() - XXL).max(TARGET))
+                    .show(ui, |ui| {
+                        for tab in NavTab::ALL {
+                            let selected = self.state.active_tab == tab;
+                            let (r, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), TARGET),
+                                Sense::click(),
+                            );
+                            response.widget_info(|| {
+                                WidgetInfo::selected(
+                                    WidgetType::SelectableLabel,
+                                    true,
+                                    selected,
+                                    tab.label(),
+                                )
+                            });
+                            let p = ui.painter();
+                            if selected || response.hovered() {
+                                p.rect_filled(
+                                    r,
+                                    RADIUS,
+                                    if selected { BG_ELEVATED } else { BG_CARD },
+                                );
+                            }
+                            if response.has_focus() {
+                                p.rect_stroke(r, RADIUS, Stroke::new(LINE, PRIMARY));
+                            }
+                            if selected {
+                                p.rect_filled(
+                                    Rect::from_center_size(
+                                        r.left_center() + vec2(XS, 0.),
+                                        vec2(2., LG),
+                                    ),
+                                    XS,
+                                    PRIMARY,
+                                );
+                            }
+                            let fg = if selected || response.hovered() {
                                 TEXT_PRIMARY
                             } else {
                                 TEXT_MUTED
-                            }),
-                        ),
-                    );
-                    if resp.clicked() {
-                        self.state.active_tab = tab;
-                    }
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        egui::RichText::new("v0.1.0 · Clean-Room Runtime")
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
+                            };
+                            icons::navigation(
+                                p,
+                                r.left_center() + vec2(XL, 0.),
+                                tab,
+                                if selected { ACCENT } else { fg },
+                            );
+                            p.text(
+                                r.left_center() + vec2(TARGET, 0.),
+                                Align2::LEFT_CENTER,
+                                tab.label(),
+                                if selected {
+                                    medium(SMALL)
+                                } else {
+                                    FontId::proportional(SMALL)
+                                },
+                                fg,
+                            );
+                            p.text(
+                                r.right_center() - vec2(MD, 0.),
+                                Align2::RIGHT_CENTER,
+                                tab.feature_tag(),
+                                FontId::monospace(META),
+                                TEXT_MUTED,
+                            );
+                            if response.clicked() {
+                                self.state.active_tab = tab;
+                            }
+                        }
+                    });
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(MD);
+                        ui.label(
+                            RichText::new("v0.1.0 · Clean-Room Runtime")
+                                .monospace()
+                                .size(META)
+                                .color(TEXT_MUTED),
+                        );
+                    });
                 });
             });
     }
@@ -210,9 +264,12 @@ impl LauncherApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(
-                    egui::RichText::new(format!("Package '{}' is requesting root access", req.package_name))
-                        .strong()
-                        .color(TEXT_PRIMARY),
+                    egui::RichText::new(format!(
+                        "Package '{}' is requesting root access",
+                        req.package_name
+                    ))
+                    .strong()
+                    .color(TEXT_PRIMARY),
                 );
                 ui.add_space(4.0);
                 ui.label(format!("Profile: {}", req.profile_id));
@@ -227,12 +284,18 @@ impl LauncherApp {
                 ui.horizontal(|ui| {
                     let remember = self.state.prompt_remember;
                     if theme::primary_button(ui, "Allow").clicked() {
-                        if let Err(e) = self.state.resolve_prompt(&req, RootDecision::Allow, remember) {
+                        if let Err(e) =
+                            self.state
+                                .resolve_prompt(&req, RootDecision::Allow, remember)
+                        {
                             self.state.set_status(true, e.to_string());
                         }
                     }
                     if theme::danger_button(ui, "Deny").clicked() {
-                        if let Err(e) = self.state.resolve_prompt(&req, RootDecision::Deny, remember) {
+                        if let Err(e) =
+                            self.state
+                                .resolve_prompt(&req, RootDecision::Deny, remember)
+                        {
                             self.state.set_status(true, e.to_string());
                         }
                     }
@@ -262,6 +325,8 @@ impl eframe::App for LauncherApp {
         if !self.theme_applied {
             theme::apply_linear_theme(ctx);
             self.theme_applied = true;
+            ctx.request_repaint();
+            return;
         }
 
         if self.smoke.enabled && self.smoke.verify_views && self.view_step < NavTab::ALL.len() {
@@ -271,11 +336,27 @@ impl eframe::App for LauncherApp {
         self.render_top_header(ctx);
         self.render_sidebar(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.render_active_view(ui);
+        CentralPanel::default()
+            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin {
+                right: MD,
+                bottom: MD,
+                ..Default::default()
+            }))
+            .show(ctx, |ui| {
+                let panel = ui.max_rect();
+                ui.painter()
+                    .rect(panel, OUTER, BG_BASE, Stroke::new(LINE, BORDER_SUBTLE));
+                let margin = if panel.width() > XL * 32. { XXL } else { LG };
+                Frame::none().inner_margin(margin).show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt(self.state.active_tab.label())
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width().min(MAX_WIDTH));
+                            self.render_active_view(ui);
+                        });
+                });
             });
-        });
 
         self.render_live_su_modal(ctx);
 
@@ -284,7 +365,8 @@ impl eframe::App for LauncherApp {
         if self.smoke.enabled {
             if self.smoke.verify_views {
                 self.view_step += 1;
-                if self.view_step >= NavTab::ALL.len() && self.rendered_views.len() == NavTab::ALL.len()
+                if self.view_step >= NavTab::ALL.len()
+                    && self.rendered_views.len() == NavTab::ALL.len()
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
@@ -295,6 +377,43 @@ impl eframe::App for LauncherApp {
             } else {
                 ctx.request_repaint();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use application_storage::layout::StorageLayout;
+
+    #[test]
+    fn all_views_fit_the_minimum_window_content_width() {
+        let home = tempfile::tempdir().unwrap();
+        let state =
+            LauncherState::open_with_layout(StorageLayout::new(home.path().join("anr"))).unwrap();
+        let mut app = LauncherApp::new(state, SmokeTestConfig::default());
+        let ctx = Context::default();
+        theme::apply_linear_theme(&ctx);
+        for tab in NavTab::ALL {
+            app.state.active_tab = tab;
+            // Allow two passes for egui grids to measure labels before layout.
+            let mut width = 0.0;
+            let available = 960.0 - XL * 11.0 - MD - LG * 2.0;
+            for _ in 0..2 {
+                let _ = ctx.run(RawInput::default(), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        ui.scope(|ui| {
+                            ui.set_max_width(available);
+                            app.render_active_view(ui);
+                            width = ui.min_rect().width();
+                        });
+                    });
+                });
+            }
+            assert!(
+                width <= available + LINE,
+                "{tab:?} used {width} of {available}"
+            );
         }
     }
 }

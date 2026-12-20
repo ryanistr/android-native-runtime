@@ -4,44 +4,55 @@ use eframe::egui;
 use std::path::PathBuf;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    ui.heading(egui::RichText::new("Installed Games & Apps").color(TEXT_PRIMARY).size(19.0));
-    ui.label(
-        egui::RichText::new("F-48 · Launch apps, install/update APKs & splits, sync PMS, and create desktop shortcuts.")
-            .color(TEXT_MUTED)
-            .size(12.5),
+    theme::heading(
+        ui,
+        "Installed Games & Apps",
+        "F-48 · Launch apps, install/update APKs & splits, sync PMS, and create desktop shortcuts.",
     );
-    ui.add_space(8.0);
 
     // Install / Update APK Card
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Install or Update APK").strong().color(TEXT_PRIMARY));
+            ui.set_min_height(theme::BUTTON);
+            ui.label(
+                egui::RichText::new("Install or Update APK")
+                    .font(theme::medium(theme::HEADLINE))
+                    .color(TEXT_PRIMARY),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Sync PMS Library").clicked() {
+                if theme::secondary_button(ui, "Sync PMS Library").clicked() {
                     if let Err(e) = state.sync_pms() {
                         state.set_status(true, e.to_string());
                     }
                 }
             });
         });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Base APK:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.app_apk_input)
-                    .desired_width(380.0)
-                    .hint_text("/path/to/base.apk"),
-            );
+        ui.add_space(theme::SM);
+        ui.columns(2, |cols| {
+            for (col, label, value, hint) in [
+                (
+                    0,
+                    "Base APK:",
+                    &mut state.app_apk_input,
+                    "/path/to/base.apk",
+                ),
+                (
+                    1,
+                    "Split APKs:",
+                    &mut state.app_splits_input,
+                    "optional comma-separated split APKs",
+                ),
+            ] {
+                let ui = &mut cols[col];
+                ui.label(egui::RichText::new(label).font(theme::medium(theme::SMALL)));
+                ui.add(
+                    theme::input(value)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(hint),
+                );
+            }
         });
-        ui.horizontal(|ui| {
-            ui.label("Split APKs:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.app_splits_input)
-                    .desired_width(380.0)
-                    .hint_text("optional comma-separated split APKs"),
-            );
-        });
-        ui.add_space(4.0);
+        ui.add_space(theme::SM);
         ui.horizontal(|ui| {
             let paths = parse_apk_inputs(&state.app_apk_input, &state.app_splits_input);
             if theme::primary_button(ui, "Install APK").clicked() {
@@ -49,7 +60,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     state.set_status(true, e.to_string());
                 }
             }
-            if ui.button("Update APK").clicked() {
+            if theme::secondary_button(ui, "Update APK").clicked() {
                 if let Err(e) = state.update_app(&paths) {
                     state.set_status(true, e.to_string());
                 }
@@ -57,21 +68,27 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(theme::LG);
 
     // Installed Apps List
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
         ui.label(
             egui::RichText::new(format!("Library ({} installed)", state.apps.len()))
-                .strong()
+                .font(theme::medium(theme::HEADLINE))
                 .color(TEXT_PRIMARY),
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::XS);
         if state.apps.is_empty() {
-            ui.label(
-                egui::RichText::new("No applications installed yet. Install an APK above or run PMS sync.")
+            ui.separator();
+            ui.vertical_centered(|ui| {
+                crate::icons::package(ui);
+                ui.label(
+                    egui::RichText::new(
+                        "No applications installed yet. Install an APK above or run PMS sync.",
+                    )
                     .color(TEXT_MUTED),
-            );
+                );
+            });
             return;
         }
 
@@ -80,13 +97,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(&app.package_name).strong().color(TEXT_PRIMARY));
+                    ui.set_max_width((ui.available_width() - theme::XL * 14.).max(theme::XL * 4.));
+                    ui.label(
+                        egui::RichText::new(&app.package_name)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
                     ui.label(
                         egui::RichText::new(format!(
                             "v{} (code {}) · ABI {} · profile '{}'",
                             app.version_name, app.version_code, app.abi, app.profile_id
                         ))
-                        .size(12.0)
+                        .size(theme::SMALL)
                         .color(TEXT_MUTED),
                     );
                 });
@@ -96,7 +118,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                             state.set_status(true, e.to_string());
                         }
                     }
-                    if ui.button(".desktop Shortcut").clicked() {
+                    if theme::secondary_button(ui, ".desktop Shortcut").clicked() {
                         if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
                             state.set_status(true, e.to_string());
                         }

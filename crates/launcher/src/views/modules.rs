@@ -3,13 +3,7 @@ use crate::theme::{self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED,
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    ui.heading(egui::RichText::new("Installed Modules & Config").color(TEXT_PRIMARY).size(19.0));
-    ui.label(
-        egui::RichText::new("F-51 · Enable/disable systemless modules, inspect dependency/conflict warnings, and edit system.prop.")
-            .color(TEXT_MUTED)
-            .size(12.5),
-    );
-    ui.add_space(8.0);
+    theme::heading(ui, "Installed Modules & Config", "F-51 · Enable/disable systemless modules, inspect dependency/conflict warnings, and edit system.prop.");
 
     // Dependency / Conflict / Collision Resolution Banner
     match &state.module_resolution_order {
@@ -19,7 +13,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     egui::RichText::new(format!(
                         "Module graph valid · {} active module(s) in load order: {}",
                         order.len(),
-                        if order.is_empty() { "none".to_string() } else { order.join(" -> ") }
+                        if order.is_empty() {
+                            "none".to_string()
+                        } else {
+                            order.join(" -> ")
+                        }
                     ))
                     .color(SUCCESS),
                 );
@@ -28,25 +26,29 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         Err(err) => {
             theme::banner_frame(DANGER_SOFT, DANGER).show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(format!("Dependency / Conflict / Collision Warning: {err}"))
-                        .color(DANGER)
-                        .strong(),
+                    egui::RichText::new(format!(
+                        "Dependency / Conflict / Collision Warning: {err}"
+                    ))
+                    .color(DANGER)
+                    .strong(),
                 );
             });
         }
     }
 
-    ui.add_space(8.0);
+    ui.add_space(theme::SM);
 
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
         ui.label(
             egui::RichText::new(format!("Modules ({} installed)", state.modules.len()))
                 .strong()
                 .color(TEXT_PRIMARY),
         );
         if state.modules.is_empty() {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("No modules installed in this profile.").color(TEXT_MUTED));
+            ui.add_space(theme::XS);
+            ui.label(
+                egui::RichText::new("No modules installed in this profile.").color(TEXT_MUTED),
+            );
         } else {
             let modules = state.modules.clone();
             for m in modules {
@@ -59,6 +61,9 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                         }
                     }
                     ui.vertical(|ui| {
+                        ui.set_max_width(
+                            (ui.available_width() - theme::XL * 10.).max(theme::XL * 4.),
+                        );
                         ui.label(
                             egui::RichText::new(format!("{} ({} v{})", m.name, m.id, m.version))
                                 .strong()
@@ -69,7 +74,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                                 "author: {} · deps: {:?} · conflicts: {:?}",
                                 m.author, m.dependencies, m.conflicts
                             ))
-                            .size(11.5)
+                            .monospace()
+                            .size(theme::META)
                             .color(TEXT_MUTED),
                         );
                     });
@@ -79,7 +85,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                                 state.set_status(true, e.to_string());
                             }
                         }
-                        if ui.button("system.prop").clicked() {
+                        if theme::secondary_button(ui, "system.prop").clicked() {
                             if let Err(e) = state.load_module_system_prop(&m.id) {
                                 state.set_status(true, e.to_string());
                             }
@@ -91,8 +97,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     });
 
     if let Some(sel) = state.selected_module_id.clone() {
-        ui.add_space(10.0);
-        theme::card_frame().show(ui, |ui| {
+        ui.add_space(theme::LG);
+        theme::card(ui, |ui| {
             ui.label(
                 egui::RichText::new(format!("system.prop Editor — {sel}"))
                     .strong()
@@ -110,7 +116,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                         state.set_status(true, e.to_string());
                     }
                 }
-                if ui.button("Close Editor").clicked() {
+                if theme::secondary_button(ui, "Close Editor").clicked() {
                     state.selected_module_id = None;
                 }
             });

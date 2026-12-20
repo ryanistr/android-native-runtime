@@ -1,106 +1,198 @@
-use eframe::egui::{self, Color32, Margin, Rounding, Stroke, Visuals};
+use eframe::egui::{self, *};
 
-pub const BG_BASE: Color32 = Color32::from_rgb(11, 13, 16);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(17, 20, 26);
-pub const BG_CARD: Color32 = Color32::from_rgb(22, 26, 34);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(29, 34, 45);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 44, 58);
+// Linear design.md tokens. Keep metadata readable on both surface levels.
+pub const BG_BASE: Color32 = Color32::from_rgb(15, 16, 17);
+pub const BG_CARD: Color32 = Color32::from_rgb(22, 23, 24);
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(27, 28, 29);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(35, 37, 42);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(247, 248, 248);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(138, 143, 152);
+pub const INK: Color32 = Color32::from_rgb(8, 9, 10);
+pub const PRIMARY: Color32 = Color32::from_rgb(94, 106, 210);
+pub const ACCENT: Color32 = Color32::from_rgb(130, 143, 255);
+pub const SECONDARY: Color32 = Color32::from_rgb(230, 238, 255);
+pub const DANGER: Color32 = Color32::from_rgb(255, 77, 77);
+pub const SUCCESS: Color32 = SECONDARY;
+pub const WARNING: Color32 = SECONDARY;
+pub const SUCCESS_SOFT: Color32 = BG_ELEVATED;
+pub const ACCENT_SOFT: Color32 = BG_ELEVATED;
+pub const WARNING_SOFT: Color32 = BG_ELEVATED;
+pub const DANGER_SOFT: Color32 = BG_ELEVATED;
+pub const XS: f32 = 4.;
+pub const SM: f32 = 8.;
+pub const MD: f32 = 12.;
+pub const LG: f32 = 16.;
+pub const XL: f32 = 24.;
+pub const XXL: f32 = 32.;
+pub const LABEL: f32 = 12.;
+pub const META: f32 = 11.;
+pub const SMALL: f32 = 13.;
+pub const BODY: f32 = 15.;
+pub const HEADLINE: f32 = 19.;
+pub const DISPLAY: f32 = 32.;
+pub const RADIUS: f32 = 8.;
+pub const OUTER: f32 = 20.;
+pub const BUTTON: f32 = 40.;
+pub const TARGET: f32 = 44.;
+pub const INPUT: f32 = 36.;
+pub const LINE: f32 = 1.;
+pub const MAX_WIDTH: f32 = 1436.;
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 244, 248);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(139, 148, 167);
-
-pub const ACCENT: Color32 = Color32::from_rgb(94, 106, 210);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(42, 48, 86);
-pub const SUCCESS: Color32 = Color32::from_rgb(34, 197, 94);
-pub const SUCCESS_SOFT: Color32 = Color32::from_rgb(20, 62, 38);
-pub const WARNING: Color32 = Color32::from_rgb(245, 158, 11);
-pub const WARNING_SOFT: Color32 = Color32::from_rgb(66, 44, 14);
-pub const DANGER: Color32 = Color32::from_rgb(239, 68, 68);
-pub const DANGER_SOFT: Color32 = Color32::from_rgb(69, 23, 27);
-
-pub fn apply_linear_theme(ctx: &egui::Context) {
-    let mut visuals = Visuals::dark();
-    visuals.window_fill = BG_BASE;
-    visuals.panel_fill = BG_BASE;
-    visuals.faint_bg_color = BG_CARD;
-    visuals.extreme_bg_color = BG_SIDEBAR;
-    visuals.code_bg_color = BG_ELEVATED;
-
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.rounding = Rounding::same(6.0);
-
-    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.rounding = Rounding::same(6.0);
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 45, 59);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.hovered.rounding = Rounding::same(6.0);
-
-    visuals.widgets.active.bg_fill = ACCENT_SOFT;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.active.rounding = Rounding::same(6.0);
-
-    visuals.selection.bg_fill = ACCENT_SOFT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.window_rounding = Rounding::same(8.0);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
-    style.spacing.window_margin = Margin::same(14.0);
-    ctx.set_style(style);
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("Inter Medium".into()))
 }
-
-pub fn card_frame() -> egui::Frame {
-    egui::Frame::none()
+pub fn apply_linear_theme(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    for (name, bytes, family) in [
+        (
+            "Inter",
+            include_bytes!("../assets/Inter-400.ttf").as_slice(),
+            FontFamily::Proportional,
+        ),
+        (
+            "Inter Medium",
+            include_bytes!("../assets/Inter-590.ttf").as_slice(),
+            medium(BODY).family,
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes));
+        let fallback = fonts.families[&FontFamily::Proportional].clone();
+        fonts
+            .families
+            .entry(family)
+            .or_insert(fallback)
+            .insert(0, name.into());
+    }
+    ctx.set_fonts(fonts);
+    let mut v = Visuals::dark();
+    v.window_fill = BG_CARD;
+    v.panel_fill = BG_BASE;
+    v.extreme_bg_color = BG_BASE;
+    v.faint_bg_color = BG_CARD;
+    v.code_bg_color = BG_BASE;
+    v.window_rounding = Rounding::same(OUTER);
+    v.window_stroke = Stroke::new(LINE, BORDER_SUBTLE);
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = WARNING;
+    v.error_fg_color = DANGER;
+    v.text_cursor.stroke.color = ACCENT;
+    v.selection.bg_fill = PRIMARY;
+    v.selection.stroke = Stroke::new(LINE, PRIMARY);
+    for (widget, fill, border) in [
+        (&mut v.widgets.noninteractive, BG_CARD, BORDER_SUBTLE),
+        (&mut v.widgets.inactive, BG_ELEVATED, BORDER_SUBTLE),
+        (&mut v.widgets.hovered, BG_CARD, TEXT_MUTED),
+        (&mut v.widgets.active, BG_ELEVATED, PRIMARY),
+        (&mut v.widgets.open, BG_ELEVATED, PRIMARY),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke = Stroke::new(LINE, border);
+        widget.fg_stroke = Stroke::new(LINE, TEXT_PRIMARY);
+        widget.rounding = Rounding::same(RADIUS);
+        widget.expansion = 0.;
+    }
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(BODY));
+        s.text_styles.insert(TextStyle::Button, medium(LABEL));
+        s.text_styles
+            .insert(TextStyle::Small, FontId::proportional(SMALL));
+        s.text_styles.insert(TextStyle::Heading, medium(DISPLAY));
+        s.text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(META));
+        s.spacing.item_spacing = vec2(MD, SM);
+        s.spacing.button_padding = vec2(LG, SM);
+        s.spacing.window_margin = Margin::same(XL);
+        s.spacing.interact_size.y = XL;
+        s.animation_time = 0.15;
+    });
+}
+pub fn heading(ui: &mut Ui, title: &str, description: &str) {
+    ui.heading(title);
+    ui.label(RichText::new(description).color(TEXT_MUTED).size(SMALL));
+    ui.add_space(LG);
+}
+pub fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    Frame::none()
         .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::same(14.0))
-}
-
-pub fn banner_frame(bg: Color32, border: Color32) -> egui::Frame {
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::symmetric(12.0, 8.0))
-}
-
-pub fn status_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) {
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.55)))
-        .rounding(Rounding::same(12.0))
-        .inner_margin(Margin::symmetric(8.0, 3.0))
+        .stroke(Stroke::new(LINE, BORDER_SUBTLE))
+        .rounding(RADIUS)
+        .inner_margin(XL)
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).size(11.5).strong().color(fg));
+            ui.set_min_width(ui.available_width());
+            body(ui);
         });
 }
-
-pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).color(Color32::WHITE).strong())
-            .fill(ACCENT)
-            .stroke(Stroke::new(1.0_f32, ACCENT))
-            .rounding(Rounding::same(6.0)),
-    )
+pub fn banner_frame(bg: Color32, _border: Color32) -> Frame {
+    Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(LINE, BORDER_SUBTLE))
+        .rounding(RADIUS)
+        .inner_margin(Margin::symmetric(MD, SM))
 }
-
-pub fn danger_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).color(DANGER).strong())
-            .fill(DANGER_SOFT)
-            .stroke(Stroke::new(1.0_f32, DANGER))
-            .rounding(Rounding::same(6.0)),
-    )
+pub fn status_badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
+    let (fg, bg) = if fg == DANGER {
+        (DANGER, BG_BASE)
+    } else if fg == ACCENT {
+        (INK, SECONDARY)
+    } else {
+        (TEXT_MUTED, bg)
+    };
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::monospace(META), fg);
+    let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + LG, XL), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label));
+    ui.painter().rect_filled(rect, XL / 2., bg);
+    ui.painter()
+        .galley(rect.center() - text.size() / 2., text, fg);
+}
+fn action(ui: &mut Ui, label: &str, color: Color32, primary: bool) -> Response {
+    let bg = if primary {
+        TEXT_PRIMARY
+    } else {
+        Color32::TRANSPARENT
+    };
+    let button = Button::new(RichText::new(label).font(medium(LABEL)).color(color))
+        .wrap_mode(TextWrapMode::Extend)
+        .min_size(vec2(TARGET, BUTTON))
+        .rounding(BUTTON / 2.);
+    let response = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.weak_bg_fill = bg;
+            v.widgets.hovered.weak_bg_fill = if primary { SECONDARY } else { BG_ELEVATED };
+            v.widgets.active.weak_bg_fill = if primary { SECONDARY } else { BG_BASE };
+            if primary {
+                v.widgets.inactive.bg_stroke = Stroke::NONE;
+            }
+            ui.add(button)
+        })
+        .inner;
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.),
+            BUTTON,
+            Stroke::new(2_f32, PRIMARY),
+        );
+    }
+    response
+}
+pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+    action(ui, label, INK, true)
+}
+pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
+    action(ui, label, TEXT_PRIMARY, false)
+}
+pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
+    action(ui, label, DANGER, false)
+}
+pub fn input(text: &mut String) -> egui::TextEdit<'_> {
+    TextEdit::singleline(text)
+        .margin(Margin::symmetric(MD, SM))
+        .min_size(vec2(0., INPUT))
 }

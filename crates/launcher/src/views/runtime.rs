@@ -1,20 +1,20 @@
 use crate::state::LauncherState;
-use crate::theme::{self, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{self, TEXT_MUTED};
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    ui.heading(egui::RichText::new("Runtime & Performance Config").color(TEXT_PRIMARY).size(19.0));
-    ui.label(
-        egui::RichText::new("F-49 · Configure CPU, memory, display, FPS cap, GPU backend, and ARM64 translator.")
-            .color(TEXT_MUTED)
-            .size(12.5),
+    theme::heading(
+        ui,
+        "Runtime & Performance Config",
+        "F-49 · Configure CPU, memory, display, FPS cap, GPU backend, and ARM64 translator.",
     );
-    ui.add_space(8.0);
 
-    theme::card_frame().show(ui, |ui| {
+    theme::card(ui, |ui| {
+        ui.spacing_mut().slider_width =
+            (ui.available_width() - theme::XL * 16.).clamp(theme::XL * 4., theme::XXL * 10.);
         egui::Grid::new("runtime_cfg_grid")
             .num_columns(2)
-            .spacing([20.0, 10.0])
+            .spacing([theme::XXL, theme::LG])
             .show(ui, |ui| {
                 ui.label("CPU Cores");
                 ui.add(egui::Slider::new(&mut state.hw_cfg.cpu_cores, 1..=32));
@@ -56,9 +56,17 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 egui::ComboBox::from_id_salt("gpu_sel_combo")
                     .selected_text(&state.hw_cfg.gpu_selection)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.hw_cfg.gpu_selection, "auto".to_string(), "auto");
+                        ui.selectable_value(
+                            &mut state.hw_cfg.gpu_selection,
+                            "auto".to_string(),
+                            "auto",
+                        );
                         for node in &state.gpu_diag.render_nodes {
-                            ui.selectable_value(&mut state.hw_cfg.gpu_selection, node.clone(), node);
+                            ui.selectable_value(
+                                &mut state.hw_cfg.gpu_selection,
+                                node.clone(),
+                                node,
+                            );
                         }
                     });
                 ui.end_row();
@@ -68,14 +76,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .selected_text(&state.hw_cfg.translator_backend)
                     .show_ui(ui, |ui| {
                         for tb in ["hybrid_aot", "dynamic_jit", "qemu_user"] {
-                            ui.selectable_value(&mut state.hw_cfg.translator_backend, tb.to_string(), tb);
+                            ui.selectable_value(
+                                &mut state.hw_cfg.translator_backend,
+                                tb.to_string(),
+                                tb,
+                            );
                         }
                     });
                 ui.end_row();
             });
 
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.add_space(theme::LG);
+        ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Save Configuration").clicked() {
                 if let Err(e) = state.save_hardware_config() {
                     state.set_status(true, e.to_string());
@@ -83,7 +95,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             }
             ui.label(
                 egui::RichText::new(format!("Persists to {}", state.hw_cfg_path.display()))
-                    .size(11.5)
+                    .monospace()
+                    .size(theme::META)
                     .color(TEXT_MUTED),
             );
         });

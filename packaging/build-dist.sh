@@ -40,6 +40,7 @@ install -m 0755 "${BIN_DIR}/anr-launcher" "${DEB_ROOT}/usr/bin/anr-launcher"
 install -m 0755 "${BIN_DIR}/anr-su" "${DEB_ROOT}/usr/bin/anr-su"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${DEB_ROOT}/usr/share/applications/anr-launcher.desktop"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.svg" "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/anr-launcher.svg"
+install -Dm0644 "${REPO_DIR}/crates/launcher/assets/Inter-OFL.txt" "${DEB_ROOT}/usr/share/doc/android-native-runtime/Inter-OFL.txt"
 
 INSTALLED_KB="$(du -sk "${DEB_ROOT}/usr" | awk '{print $1}')"
 {
@@ -67,6 +68,7 @@ install -m 0755 "${BIN_DIR}/anr-su" "${BIN_STAGE}/anr-su"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${BIN_STAGE}/anr-launcher.desktop"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.svg" "${BIN_STAGE}/anr-launcher.svg"
 install -m 0644 "${REPO_DIR}/README.md" "${BIN_STAGE}/README.md"
+install -m0644 "${REPO_DIR}/crates/launcher/assets/Inter-OFL.txt" "${BIN_STAGE}/Inter-OFL.txt"
 
 BIN_TAR_OUT="${DIST_DIR}/${BIN_PKG_NAME}.tar.gz"
 tar -C "${STAGE_DIR}" -czf "${BIN_TAR_OUT}" "${BIN_PKG_NAME}"
