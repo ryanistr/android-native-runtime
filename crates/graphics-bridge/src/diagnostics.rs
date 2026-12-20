@@ -32,7 +32,10 @@ fn find_shared_lib(name: &str) -> bool {
         Path::new("/usr/lib").join(name),
         Path::new("/lib/x86_64-linux-gnu").join(name),
     ];
-    candidates.iter().any(|p| p.exists())
+    candidates.iter().any(|p| p.is_file())
+        || env::var_os("LD_LIBRARY_PATH").is_some_and(|paths| {
+            env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+        })
 }
 
 fn collect_dir_entries(dir: &Path, filter_ext: Option<&str>) -> Vec<String> {
@@ -58,7 +61,14 @@ fn collect_dir_entries(dir: &Path, filter_ext: Option<&str>) -> Vec<String> {
 pub fn probe_gpu_diagnostics() -> GpuDiagnosticsReport {
     let display_env = env::var("DISPLAY").ok().filter(|s| !s.is_empty());
     let wayland_display_env = env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty());
-    let xvfb_available = Path::new("/usr/bin/Xvfb").exists();
+    let xvfb_available = env::var_os("PATH").is_some_and(|path| {
+        use std::os::unix::fs::PermissionsExt;
+        env::split_paths(&path).any(|dir| {
+            dir.join("Xvfb").metadata().is_ok_and(|m| {
+                m.is_file() && m.permissions().mode() & 0o111 != 0
+            })
+        })
+    });
 
     let dri_path = Path::new("/dev/dri");
     let dri_dir_present = dri_path.is_dir();
