@@ -1,0 +1,19 @@
+[package]
+name = "application-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Persistent storage layout, SQLite state.db, profiles, snapshots, and per-app storage for android-native-runtime"
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+runtime-core = { path = "../runtime-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
