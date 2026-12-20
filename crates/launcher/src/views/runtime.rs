@@ -3,7 +3,7 @@ use crate::theme::{self, TEXT_MUTED};
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Performance","Save preferences for CPU, memory and graphics. Connected guests keep their current settings.");
+    theme::heading(ui,"Performance","Save preferences for CPU, memory and graphics. These preferences are not applied to Android yet.");
 
     theme::card(ui, |ui| {
         ui.spacing_mut().slider_width =

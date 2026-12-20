@@ -266,7 +266,6 @@ pub struct LauncherState {
     pub app_stage: usize,
     pub app_search: String,
     pub import_open: bool,
-    pub account_job: Option<std::thread::JoinHandle<Result<(), PackageError>>>,
     pub confirm_remove: Option<String>,
     pub app_apk_input: String,
     pub app_splits_input: String,
@@ -279,11 +278,8 @@ pub struct LauncherState {
     pub perm_uid_input: String,
     pub perm_decision_input: RootDecision,
 
-    pub new_profile_id: String,
+    pub delete_candidate: Option<String>,
     pub new_profile_name: String,
-    pub new_profile_kind: ProfileKind,
-    pub new_profile_root: bool,
-    pub clone_source_id: String,
 
     pub audit_search: String,
     pub snapshot_notes_input: String,
@@ -358,7 +354,6 @@ impl LauncherState {
             app_stage: 0,
             app_search: String::new(),
             import_open: false,
-            account_job: None,
             confirm_remove: None,
             app_apk_input: String::new(),
             app_splits_input: String::new(),
@@ -369,11 +364,8 @@ impl LauncherState {
             perm_pkg_input: String::new(),
             perm_uid_input: "10000".to_string(),
             perm_decision_input: RootDecision::Prompt,
-            new_profile_id: String::new(),
             new_profile_name: String::new(),
-            new_profile_kind: ProfileKind::Custom,
-            new_profile_root: false,
-            clone_source_id: "default".to_string(),
+            delete_candidate: None,
             audit_search: String::new(),
             snapshot_notes_input: String::new(),
             prompt_remember: true,
@@ -829,10 +821,10 @@ impl LauncherState {
         self.app_splits_input.clear();
         self.confirm_remove = None;
         self.root_cfg.active_profile = record.id.clone();
-        self.root_cfg.pending_restart = true;
+        self.root_cfg.pending_restart |= self.root_enabled != record.root_enabled;
         self.root_cfg.save(&self.root_cfg_path)?;
         self.refresh_all()?;
-        self.set_status(false, format!("Switched active profile to '{}'", record.id));
+        self.set_status(false, format!("Switched to {}", record.name));
         Ok(())
     }
 

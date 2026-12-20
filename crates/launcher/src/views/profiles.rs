@@ -1,220 +1,135 @@
-use crate::state::LauncherState;
-use crate::theme::{
-    self, ACCENT, ACCENT_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
-    WARNING_SOFT,
+use crate::{
+    state::{LauncherError, LauncherState},
+    theme::{self, *},
 };
 use application_storage::profile::ProfileKind;
-use eframe::egui;
+use eframe::egui::*;
+fn create(state: &mut LauncherState) -> Result<(), LauncherError> {
+    let name = state.new_profile_name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err(LauncherError::Validation(
+            "Enter a profile name of up to 40 characters.".into(),
+        ));
+    }
+    if state
+        .profiles
+        .iter()
+        .any(|p| p.name.to_lowercase() == name.to_lowercase() || p.id.eq_ignore_ascii_case(&name))
+    {
+        return Err(LauncherError::Validation(
+            "Choose a different profile name.".into(),
+        ));
+    }
+    let id: String =
+        state
+            .db
+            .conn()
+            .query_row("SELECT 'profile-'||lower(hex(randomblob(8)))", [], |r| {
+                r.get(0)
+            })?;
+    state.create_profile(&id, &name, ProfileKind::Custom, false)?;
+    state.switch_profile(&id)?;
+    state.new_profile_name.clear();
 
-pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
+    Ok(())
+}
+
+pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     theme::heading(
         ui,
         "Profiles",
-        "Switch between local libraries and keep their settings separate.",
+        "Switch local libraries. Android accounts require a working local runtime.",
     );
-
-    let profile = state.active_profile_id().to_owned();
-    let key = ui.make_persistent_id(("android_user", &profile));
-    let saved = package_manager::AndroidUser::load(&state.db, &state.layout, &profile).ok();
-    let (mut serial, mut id) = ui
-        .data(|data| data.get_temp::<(String, String)>(key))
-        .unwrap_or_else(|| {
-            saved
-                .as_ref()
-                .map(|user| (user.serial.clone(), user.id.to_string()))
-                .unwrap_or_else(|| (String::new(), "0".into()))
-        });
-    theme::card(ui, |ui| {
-        ui.label(
-            egui::RichText::new(format!("Android accounts  /  {profile}"))
-                .font(theme::medium(theme::HEADLINE)),
+    ui.horizontal(|ui| {
+        let input = ui.add(
+            theme::input(&mut state.new_profile_name)
+                .desired_width((ui.available_width() - 165.).max(110.))
+                .hint_text("New profile name")
+                .char_limit(40),
         );
-        ui.label(egui::RichText::new("Use a distinct Android user for each profile. Add one or more Google accounts in Android settings.").color(TEXT_MUTED));
-        ui.add_space(theme::SM);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("ADB serial");
-            ui.add(
-                theme::input(&mut serial)
-                    .desired_width(172.)
-                    .hint_text("Guest serial"),
-            );
-            ui.label("Android user");
-            ui.add(theme::input(&mut id).desired_width(56.));
-            if theme::secondary_button(ui, "Save target").clicked() {
-                let result = id
-                    .parse::<u32>()
-                    .map_err(|_| "Enter a numeric user ID".to_string())
-                    .and_then(|v| {
-                        package_manager::AndroidUser::new(&serial, v)
-                            .and_then(|target| target.bind(&state.db, &profile))
-                            .map_err(|err| err.to_string())
-                    });
-                match result {
-                    Ok(()) => {
-                        if let Err(e) = state.refresh_all() {
-                            state.set_status(true, e.to_string());
-                        } else {
-                            state.set_status(
-                                false,
-                                "Target saved. Check Android to verify the connection.",
-                            );
-                        }
-                    }
-                    Err(err) => state.set_status(true, err),
-                }
+        if theme::primary_button(ui, "Create profile").clicked()
+            || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+        {
+            if let Err(e) = create(state) {
+                state.set_status(true, e.to_string());
             }
-        });
-        let ready = saved
-            .as_ref()
-            .is_some_and(|v| v.serial == serial.trim() && Some(v.id) == id.parse().ok());
-        ui.add_enabled_ui(ready && state.account_job.is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (title, action) in [
-                    ("View accounts", package_manager::AccountAction::Manage),
-                    (
-                        "Add Google account",
-                        package_manager::AccountAction::AddGoogle,
-                    ),
-                ] {
-                    if theme::secondary_button(ui, title).clicked() {
-                        if let Some(target) = saved.clone() {
-                            state.account_job =
-                                Some(std::thread::spawn(move || target.open_accounts(action)));
-                        }
-                    }
-                }
-            });
-        });
-        if state.account_job.is_some() {
-            ui.spinner();
         }
-        ui.label(egui::RichText::new("Changing the target clears app sharing for this profile. Android keeps its accounts and saves.").color(TEXT_MUTED).size(theme::SMALL));
     });
-    ui.data_mut(|data| data.insert_temp(key, (serial, id)));
-    ui.add_space(theme::LG);
-    // Create / Clone Profile Card
-    theme::card(ui, |ui| {
-        ui.label(
-            egui::RichText::new("Create or Clone Profile")
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        ui.add_space(theme::XS);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("ID:");
-            ui.add(
-                theme::input(&mut state.new_profile_id)
-                    .desired_width(theme::XL * 4.)
-                    .hint_text("custom-1"),
-            );
-            ui.label("Name:");
-            ui.add(
-                theme::input(&mut state.new_profile_name)
-                    .desired_width(theme::XL * 5.)
-                    .hint_text("Custom Gaming"),
-            );
-            ui.label("Kind:");
-            egui::ComboBox::from_id_salt("new_profile_kind")
-                .selected_text(state.new_profile_kind.as_str())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut state.new_profile_kind, ProfileKind::Custom, "custom");
-                    ui.selectable_value(&mut state.new_profile_kind, ProfileKind::Rooted, "rooted");
-                });
-            ui.checkbox(&mut state.new_profile_root, "Root");
-        });
-        ui.add_space(theme::XS);
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Create Profile").clicked() {
-                let id = state.new_profile_id.trim().to_string();
-                let name = if state.new_profile_name.trim().is_empty() {
-                    id.clone()
-                } else {
-                    state.new_profile_name.trim().to_string()
-                };
-                let kind = state.new_profile_kind;
-                let root = state.new_profile_root || kind == ProfileKind::Rooted;
-                if let Err(e) = state.create_profile(&id, &name, kind, root) {
-                    state.set_status(true, e.to_string());
-                }
-            }
-            ui.separator();
-            ui.label("Clone from:");
-            egui::ComboBox::from_id_salt("clone_src_combo")
-                .selected_text(&state.clone_source_id)
-                .show_ui(ui, |ui| {
-                    for p in &state.profiles {
-                        ui.selectable_value(&mut state.clone_source_id, p.id.clone(), &p.id);
+    ui.add_space(MD);
+    let mut profiles = state.profiles.clone();
+    profiles.sort_by_key(|p| (!p.active, p.root_enabled));
+    for p in profiles {
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [ui.available_width() - 235., BUTTON],
+                    Label::new(RichText::new(&p.name).font(medium(HEADLINE)))
+                        .truncate()
+                        .halign(Align::Min),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if p.id != "default"
+                        && p.id != "rooted"
+                        && theme::danger_button(ui, "Delete").clicked()
+                    {
+                        state.delete_candidate = Some(p.id.clone());
                     }
-                });
-            if theme::secondary_button(ui, "Clone Profile").clicked() {
-                let src = state.clone_source_id.clone();
-                let id = state.new_profile_id.trim().to_string();
-                let name = if state.new_profile_name.trim().is_empty() {
-                    id.clone()
-                } else {
-                    state.new_profile_name.trim().to_string()
-                };
-                if let Err(e) = state.clone_profile(&src, &id, &name) {
-                    state.set_status(true, e.to_string());
-                }
-            }
-        });
-    });
-
-    ui.add_space(theme::LG);
-
-    // Profile List
-    theme::card(ui, |ui| {
-        ui.label(
-            egui::RichText::new(format!("Profiles ({})", state.profiles.len()))
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        let profiles = state.profiles.clone();
-        for p in profiles {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - theme::XL * 9.).max(theme::XL * 4.));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(&p.name).strong().color(TEXT_PRIMARY));
-                        ui.label(egui::RichText::new(format!("({})", p.id)).color(TEXT_MUTED));
-                        if p.active {
-                            theme::status_badge(ui, "ACTIVE", ACCENT, ACCENT_SOFT);
-                        }
-                        if p.root_enabled {
-                            theme::status_badge(ui, "ROOT", WARNING, WARNING_SOFT);
-                        } else {
-                            theme::status_badge(ui, "UNROOTED", SUCCESS, SUCCESS_SOFT);
-                        }
-                    });
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "kind: {} · created: {}",
-                            p.kind.as_str(),
-                            p.created_at
-                        ))
-                        .monospace()
-                        .size(theme::META)
-                        .color(TEXT_MUTED),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_delete = p.id != "default" && p.id != "rooted" && !p.active;
-                    ui.add_enabled_ui(can_delete, |ui| {
-                        if theme::danger_button(ui, "Delete").clicked() {
-                            if let Err(e) = state.delete_profile(&p.id) {
-                                state.set_status(true, e.to_string());
-                            }
-                        }
-                    });
-                    if !p.active && theme::primary_button(ui, "Switch").clicked() {
+                    if p.active {
+                        theme::status_badge(ui, "Active", ACCENT, ACCENT_SOFT);
+                    } else if theme::secondary_button(ui, "Switch").clicked() {
                         if let Err(e) = state.switch_profile(&p.id) {
                             state.set_status(true, e.to_string());
                         }
                     }
                 });
             });
+        });
+        ui.add_space(SM);
+    }
+    if let Some(id) = state.delete_candidate.clone() {
+        if let Some(p) = state.profiles.iter().find(|p| p.id == id).cloned() {
+            Window::new("Delete profile?").collapsible(false).resizable(false).show(ui.ctx(),|ui|{
+                ui.set_max_width(380.);
+                ui.label(format!("Delete “{}” permanently?",p.name));
+                ui.label("This removes its local settings and library shares. Remove owned apps first.");
+                ui.horizontal(|ui|{
+                    if theme::secondary_button(ui,"Cancel").clicked(){state.delete_candidate=None;}
+                    if theme::danger_button(ui,"Delete permanently").clicked(){
+                        state.delete_candidate=None;
+                        if p.active{
+                            if let Err(e)=state.switch_profile("default"){state.set_status(true,e.to_string());return;}
+                        }
+                        if let Err(err)=state.delete_profile(&id){state.set_status(true,err.to_string());}
+                    }
+                });
+            });
         }
-    });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_names_are_validated_and_list_mode_is_persistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = LauncherState::open_with_layout(
+            application_storage::layout::StorageLayout::new(dir.path()),
+        )
+        .unwrap();
+        for bad in ["   ", "DEFAULT", "bad\nname"] {
+            state.new_profile_name = bad.to_string();
+            assert!(create(&mut state).is_err());
+        }
+        state.new_profile_name = "Second".into();
+        create(&mut state).unwrap();
+        let second = state.active_profile_id().to_owned();
+        state.set_list_view(true).unwrap();
+        state.switch_profile("default").unwrap();
+        assert!(!state.vertical_list);
+        state.switch_profile(&second).unwrap();
+        assert!(state.vertical_list);
+        state.switch_profile("default").unwrap();
+        state.delete_profile(&second).unwrap();
+    }
 }

@@ -388,7 +388,7 @@ fn adv_pkg_01_packaging_metadata_and_script_hardening() {
 }
 
 #[test]
-fn launch_requires_confirmation_from_selected_guest() {
+fn legacy_device_configuration_cannot_supply_an_execution_backend() {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
@@ -403,82 +403,92 @@ fn launch_requires_confirmation_from_selected_guest() {
     let root = h.data_home.join("android-native-runtime");
     fs::write(root.join("profiles/default/adb-serial"), "test-guest\n").unwrap();
     let adb = h.work_path("adb");
-    fs::write(&adb, r#"#!/bin/sh
-[ "$1 $2 $3" = "-s test-guest shell" ] || exit 2
-case "$4" in
-getprop) echo 1; exit 0;;
-service) echo "Service $6: found"; exit 0;;
-cmd) if [ "$5 $6 $7 $8 $9" = "package install-existing --user 10 org.example" ]; then
-    [ -f "$LOCAL_APK.checked" ] || exit 2
-    touch "$LOCAL_APK.enabled"; exit 0
-fi
-[ "$5 $6 $7" = "user is-user-unlocked $USER_ID" ] || exit 2; echo true; exit 0;;
-am) case "$*" in
-"-s test-guest shell am start -W --user $USER_ID -a android.settings.SYNC_SETTINGS"|"-s test-guest shell am start -W --user $USER_ID -a android.settings.ADD_ACCOUNT_SETTINGS --esa account_types com.google") echo 'Status: ok'; exit 0;;
-esac;;
-pm) if [ "$TEST_EXIT" = 8 ]; then
-    if [ "$7" = 0 ]; then touch "$LOCAL_APK.checked"; elif [ ! -f "$LOCAL_APK.enabled" ]; then exit 2; fi
-    echo package:/data/app/base.apk; exit 0
-fi
-[ "$5 $6 $7 $8" = "path --user $USER_ID org.example" ] || exit 2; echo package:/data/app/base.apk; exit 0;;
-sha256sum) if [ "$TEST_EXIT" = 9 ]; then echo bad; else sha256sum "$LOCAL_APK"; fi; exit 0;;
-esac
-[ "$*" = "-s test-guest shell am start -W --user $USER_ID -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
-echo 'Status: ok'
-echo 'Activity: org.example/.Main'
-exit "$TEST_EXIT"
-"#).unwrap();
+    let marker = h.work_path("external-access");
+    fs::write(&adb, "#!/bin/sh\ntouch \"$MARKER\"\nexit 1\n").unwrap();
     fs::set_permissions(&adb, fs::Permissions::from_mode(0o700)).unwrap();
-    let invoke = |exit: &str, user: &str, args: &[&str]| {
-        Command::new(TestHarness::anr_bin())
+    for (args, code) in [
+        (&["app", "launch", "org.example"][..], 6),
+        (&["runtime", "start"], 5),
+        (&["runtime", "status"], 0),
+        (&["diag"], 0),
+        (&["profile", "bind", "test-guest", "0"], 2),
+        (&["profile", "accounts", "show"], 2),
+    ] {
+        let out = Command::new(TestHarness::anr_bin())
             .arg("--json")
             .args(args)
-            .env("USER_ID", user)
             .env_remove("ANR_DATA_DIR")
             .env("XDG_DATA_HOME", &h.data_home)
             .env("XDG_RUNTIME_DIR", &h.runtime_dir)
+            .env("MARKER", &marker)
             .env(
                 "PATH",
-                format!(
-                    "{}:{}",
-                    adb.parent().unwrap().display(),
-                    std::env::var("PATH").unwrap()
-                ),
+                format!("{}:/usr/bin:/bin", adb.parent().unwrap().display()),
             )
-            .env("LOCAL_APK", &apk)
-            .env("TEST_EXIT", exit)
             .output()
-            .unwrap()
-    };
-    let command = ["app", "launch", "org.example"];
-    let launch = |exit: &str| invoke(exit, "0", &command);
-    let out = launch("0");
-    assert!(out.status.success(), "{out:?}");
-    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["launched"], true);
-    assert_eq!(result["activity"], "org.example/.Main");
-    assert_eq!(launch("9").status.code(), Some(6));
-    assert_eq!(launch("1").status.code(), Some(6));
-    assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
-    assert_eq!(launch("0").status.code(), Some(3));
-    for args in [
-        &["profile", "bind", "test-guest", "10"][..],
-        &["profile", "switch", "default"],
-        &["profile", "bind", "test-guest", "0"],
-        &["app", "share", "org.example", "rooted"],
-        &["profile", "switch", "rooted"],
-    ] {
-        assert_eq!(h.run_anr_json(args).0, 0, "{args:?}");
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        assert!(
+            !marker.exists(),
+            "external device command attempted by {args:?}"
+        );
+        let response: serde_json::Value =
+            serde_json::from_slice(if code == 0 { &out.stdout } else { &out.stderr }).unwrap();
+        assert_ne!(response["launched"], true);
+        assert_ne!(response["running"], true);
     }
-    assert!(invoke("8", "10", &["app", "enable-shared", "org.example"])
-        .status
-        .success());
-    assert!(apk.with_extension("apk.enabled").exists());
-    assert!(invoke("0", "10", &command).status.success());
-    for action in ["show", "add-google"] {
-        assert!(invoke("0", "10", &["profile", "accounts", action])
-            .status
+    assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
+    assert_eq!(h.run_anr_json(&["app", "launch", "org.example"]).0, 3);
+}
+
+#[test]
+fn pinned_filesystem_pair_is_atomic_and_never_implies_boot() {
+    use translation_cache::sha256_hex;
+    let h = TestHarness::new();
+    let dir = h.work_path("source");
+    fs::create_dir(&dir).unwrap();
+    let system = dir.join("system.img");
+    let vendor = dir.join("vendor.img");
+    for path in [&system, &vendor] {
+        fs::File::create(path).unwrap().set_len(4 << 20).unwrap();
+        assert!(std::process::Command::new("mke2fs")
+            .args(["-q", "-F", "-t", "ext4"])
+            .arg(path)
+            .status()
+            .expect("install e2fsprogs")
             .success());
     }
-    assert_eq!(h.run_anr_json(&["app", "remove", "org.example"]).0, 3);
+    let manifest = |arch: &str| {
+        let data=serde_json::to_vec(&serde_json::json!({"format":1,"arch":arch,"system_sha256":sha256_hex(&fs::read(&system).unwrap()),"vendor_sha256":sha256_hex(&fs::read(&vendor).unwrap())})).unwrap();
+        fs::write(dir.join("manifest.json"), &data).unwrap();
+        sha256_hex(&data)
+    };
+    let stage = |id: &str| {
+        h.run_anr_json(&["runtime", "stage", dir.to_str().unwrap(), id])
+            .0
+    };
+    let verify = |id: &str| h.run_anr_json(&["runtime", "verify", id]).0;
+    assert_eq!(stage(&manifest("arm64")), 2);
+    assert_eq!(stage("../bad"), 2);
+    assert_eq!(stage(&"0".repeat(64)), 2);
+    let id = manifest("x86_64");
+    assert_eq!(stage(&id), 0);
+    assert_eq!(stage(&id), 0);
+    assert_eq!(verify(&id), 0);
+    assert_eq!(h.run_anr_json(&["runtime", "start"]).0, 5);
+    let root = h.data_home.join("android-native-runtime/runtime/images");
+    fs::copy(&system, &vendor).unwrap();
+    let next = manifest("x86_64");
+    fs::copy(root.join(&id).join("vendor.img"), &vendor).unwrap();
+    assert_eq!(stage(&next), 2);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(verify(&id), 0);
+    fs::remove_file(&vendor).unwrap();
+    std::os::unix::fs::symlink(&system, &vendor).unwrap();
+    assert_eq!(stage(&next), 2);
+    let stored = root.join(&id).join("system.img");
+    fs::remove_file(&stored).unwrap();
+    fs::write(stored, b"broken").unwrap();
+    assert_eq!(verify(&id), 2);
+    assert_eq!(stage(&id), 2);
 }

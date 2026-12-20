@@ -259,14 +259,22 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
             {
                 state.app_stage = if state.app_stage == i + 1 { 0 } else { i + 1 };
             }
-            if theme::primary_button(ui, "Launch").clicked() {
+            if ui
+                .add_enabled(false, Button::new("Launch"))
+                .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
+                .clicked()
+            {
                 if let Err(e) = state.launch_app(&app.package_name) {
                     state.set_status(true, e.to_string());
                 }
             }
         });
         if state.app_stage == i + 1 {
-            if theme::secondary_button(ui, "Shortcut").clicked() {
+            if ui
+                .add_enabled(false, Button::new("Shortcut"))
+                .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
+                .clicked()
+            {
                 if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
                     state.set_status(true, e.to_string());
                 }
@@ -293,7 +301,7 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
             if theme::primary_button(ui, "Import APK").clicked() {
                 state.import_open = !state.import_open;
             }
-            if theme::secondary_button(ui, "Accounts").clicked() {
+            if theme::secondary_button(ui, "Profiles").clicked() {
                 state.active_tab = NavTab::Profiles;
             }
             if theme::secondary_button(ui, if state.vertical_list { "Tiles" } else { "List" })
@@ -460,12 +468,20 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
                 .on_hover_text(&app.package_name);
             ui.add_space(SM);
             ui.horizontal(|ui| {
-                if theme::primary_button(ui, "Launch").clicked() {
+                if ui
+                    .add_enabled(false, Button::new("Launch"))
+                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
+                    .clicked()
+                {
                     if let Err(err) = state.launch_app(&app.package_name) {
                         state.set_status(true, err.to_string());
                     }
                 }
-                if theme::secondary_button(ui, "Shortcut").clicked() {
+                if ui
+                    .add_enabled(false, Button::new("Shortcut"))
+                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
+                    .clicked()
+                {
                     if let Err(err) = state.generate_desktop_shortcut(&app.package_name) {
                         state.set_status(true, err.to_string());
                     }
@@ -473,9 +489,18 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
             });
         } else {
             ui.label(
-                RichText::new(format!("{}   /   {} apps", profile, state.apps.len()))
-                    .color(SECONDARY)
-                    .font(medium(SMALL)),
+                RichText::new(format!(
+                    "{}   /   {} apps",
+                    state
+                        .profiles
+                        .iter()
+                        .find(|p| p.active)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("Default"),
+                    state.apps.len()
+                ))
+                .color(SECONDARY)
+                .font(medium(SMALL)),
             );
             ui.label(
                 RichText::new(if state.apps.is_empty() {
@@ -594,22 +619,19 @@ fn management(
             }
         });
         ui.label(
-            RichText::new(
-                "Share the APK only. Each Android user needs the same package installed.",
-            )
-            .size(SMALL)
-            .color(TEXT_MUTED),
+            RichText::new("Share the local inventory entry only. Saves stay with the owner.")
+                .size(SMALL)
+                .color(TEXT_MUTED),
         );
     } else {
-        if theme::secondary_button(ui,"Enable for this Android user").on_hover_text("Reuse the owner's installed package on this guest. Android keeps user data separate.").clicked(){
-                match PackageManager::new().enable_shared(&state.db,&state.layout,&profile,&app.package_name){
-                    Ok(())=>state.set_status(false,"Verified the package for this Android user."),
-                    Err(e)=>state.set_status(true,e.to_string())
-                }
-            }
         ui.label(format!(
             "Shared by {}. Updates and removal stay with the owner.",
-            app.profile_id
+            state
+                .profiles
+                .iter()
+                .find(|p| p.id == app.profile_id)
+                .map(|p| p.name.as_str())
+                .unwrap_or("another profile")
         ));
     }
 }

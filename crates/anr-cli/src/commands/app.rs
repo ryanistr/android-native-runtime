@@ -27,17 +27,11 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
             );
             Ok(())
         }
-        "enable-shared" if args.len()==2=>{
-            let ctx=CliContext::open()?;
-            PackageManager::new().enable_shared(&ctx.db,&ctx.layout,ctx.active_profile_id(),&args[1])?;
-            print_output(json_mode,&json!({"enabled":true,"package":args[1]}),"Verified package for the selected Android user");
-            Ok(())
-        }
         "launch" => cmd_launch(&args[1..], json_mode),
         "list" => cmd_list(&args[1..], json_mode),
         "remove" => cmd_remove(&args[1..], json_mode),
         "" => Err(CliError::Validation(
-            "missing app subcommand (install|update|launch|list|remove|share|unshare|enable-shared)".to_string(),
+            "missing app subcommand (install|update|launch|list|remove|share|unshare)".to_string(),
         )),
         other => Err(CliError::Validation(format!(
             "unknown app subcommand '{other}'"
@@ -79,7 +73,7 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
         json_mode,
         &res,
         &format!(
-            "Installed '{}' v{} (version_code={}, abi={})",
+            "Imported '{}' v{} (version_code={}, abi={})",
             res.record.package_name,
             res.record.version_name,
             res.record.version_code,
@@ -152,7 +146,7 @@ fn cmd_launch(args: &[String], json_mode: bool) -> Result<(), CliError> {
             "launched": true,
             "package_name": pkg,
             "profile_id": profile,
-            "backend": "adb",
+            "backend": "local",
             "activity": activity,
         }),
         &format!("Android confirmed activity '{activity}'"),

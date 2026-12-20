@@ -85,7 +85,7 @@ fn seeds_profiles_and_covers_all_9_tabs() {
 }
 
 #[test]
-fn apps_install_launch_shortcut_and_remove() {
+fn imports_but_refuses_launch_without_runtime_then_creates_shortcut_and_removes() {
     let (tmp, mut state) = setup_state();
     let apk_path = tmp.path().join("demo.apk");
     fs::write(
@@ -110,20 +110,8 @@ fn apps_install_launch_shortcut_and_remove() {
 
     let error = state.launch_app("com.anr.launcher.test").unwrap_err();
     assert!(
-        matches!(error,launcher::LauncherError::Package(package_manager::PackageError::Guest(ref msg)) if msg=="Choose an Android user in Profiles first.")
+        matches!(error,launcher::LauncherError::Package(package_manager::PackageError::Guest(ref msg)) if msg==application_storage::images::BOOT_BLOCKER)
     );
-    // Preserve the existing single-user configuration until a binding is saved.
-    fs::write(
-        state
-            .layout
-            .profile_dir("default")
-            .unwrap()
-            .join("adb-serial"),
-        "legacy-guest",
-    )
-    .unwrap();
-    let legacy = package_manager::AndroidUser::load(&state.db, &state.layout, "default").unwrap();
-    assert_eq!((legacy.serial.as_str(), legacy.id), ("legacy-guest", 0));
     assert!(state.daemon.active_sessions().is_empty());
 
     // Shortcut generation into temp XDG_DATA_HOME
