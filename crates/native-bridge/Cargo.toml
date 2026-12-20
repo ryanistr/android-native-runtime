@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Android framework compatibility, ARM64<->x86_64 symbol marshaling, Binder transport, and non-spoofing GMS/WebView/OAuth state"
 
 [dependencies]
+libc.workspace = true
 runtime-core = { path = "../runtime-core" }
 serde.workspace = true
 serde_json.workspace = true

@@ -82,14 +82,22 @@ pub enum ContainerError {
         label: &'static str,
         message: &'static str,
     },
+    #[error("mount step failed ({command}): {message}")]
+    MountFailed { command: String, message: String },
+    #[error("failed to spawn container init ({path}): {message}")]
+    SpawnFailed { path: PathBuf, message: String },
+    #[error("container I/O error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 impl ContainerError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
-            ContainerError::MissingPrerequisites { .. } | ContainerError::MissingImage { .. } => {
-                ExitCode::BootFailure
-            }
+            ContainerError::MissingPrerequisites { .. }
+            | ContainerError::MissingImage { .. }
+            | ContainerError::MountFailed { .. }
+            | ContainerError::SpawnFailed { .. }
+            | ContainerError::Io(_) => ExitCode::BootFailure,
             ContainerError::PathTraversal { .. }
             | ContainerError::OutsideWorkspace { .. }
             | ContainerError::InvalidPath { .. } => ExitCode::ValidationError,

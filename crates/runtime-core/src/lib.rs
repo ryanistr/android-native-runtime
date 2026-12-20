@@ -1,4 +1,5 @@
 pub mod container;
+pub mod container_exec;
 pub mod distribution;
 pub mod exit_codes;
 pub mod lifecycle;
