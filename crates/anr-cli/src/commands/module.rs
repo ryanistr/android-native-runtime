@@ -43,7 +43,10 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
         &profile_id,
         Path::new(zip_arg),
         &ZipLimits::default(),
-        &CustomizeConfig::default(),
+        &CustomizeConfig {
+            block_lifecycle_scripts: ctx.root_cfg.safe_mode,
+            ..Default::default()
+        },
     )?;
 
     ctx.root_cfg.pending_restart = true;
@@ -56,7 +59,10 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
     print_output(
         json_mode,
         &payload,
-        &format!("Installed module '{}' v{} (pending_restart=true)", rec.id, rec.version),
+        &format!(
+            "Installed module '{}' v{} (pending_restart=true)",
+            rec.id, rec.version
+        ),
     );
     Ok(())
 }
@@ -109,7 +115,10 @@ fn cmd_toggle(args: &[String], enabled: bool, json_mode: bool) -> Result<(), Cli
     print_output(
         json_mode,
         &payload,
-        &format!("Module '{}' enabled={enabled} (pending_restart=true)", rec.id),
+        &format!(
+            "Module '{}' enabled={enabled} (pending_restart=true)",
+            rec.id
+        ),
     );
     Ok(())
 }
@@ -126,7 +135,10 @@ fn cmd_remove(args: &[String], json_mode: bool) -> Result<(), CliError> {
         &ctx.layout,
         &profile_id,
         id,
-        &CustomizeConfig::default(),
+        &CustomizeConfig {
+            block_lifecycle_scripts: ctx.root_cfg.safe_mode,
+            ..Default::default()
+        },
     )?;
 
     ctx.root_cfg.pending_restart = true;

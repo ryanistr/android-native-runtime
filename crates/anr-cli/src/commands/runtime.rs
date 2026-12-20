@@ -68,98 +68,9 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
             "Safe mode is active. Restore a known configuration before starting hooks.".into(),
         ));
     }
-    // Resolve enabled modules for this profile
-    let registry = ModuleRegistry::new();
-    let installed = registry.list_modules(&ctx.db, &profile_id)?;
-    let mut nodes = Vec::new();
-    let mut active_ids = Vec::new();
-
-    for rec in &installed {
-        if rec.enabled {
-            active_ids.push(rec.id.clone());
-        }
-        let mod_dir = ModuleRegistry::profile_module_dir(&ctx.layout, &profile_id, &rec.id)?;
-        let sys_files = if mod_dir.join("module.prop").is_file() {
-            ModuleStructure::inspect(&mod_dir)?.system_files
-        } else {
-            Vec::new()
-        };
-        nodes.push(ModuleNode {
-            id: rec.id.clone(),
-            dependencies: rec.dependencies.clone(),
-            conflicts: rec.conflicts.clone(),
-            enabled: rec.enabled,
-            system_files: sys_files,
-        });
+    if root_enabled && !is_daemon_running(&ctx) {
+        run_policy_hooks(&mut ctx, &profile_id, root_enabled)?;
     }
-
-    let ordered_ids = match resolve_modules(&nodes) {
-        Ok(order) => order,
-        Err(err) => {
-            trigger_safe_mode(
-                &mut ctx,
-                &profile_id,
-                active_ids,
-                root_enabled,
-                &err.to_string(),
-            )?;
-            return Err(CliError::BootFailure(format!(
-                "module resolution failed, Safe Mode triggered: {err}"
-            )));
-        }
-    };
-
-    // Execute boot-stage module hooks once per runtime boot
-    let mut guard = BootHookGuard::new();
-    let customize_cfg = CustomizeConfig::default();
-
-    let hook_res: Result<(), String> = (|| {
-        merge_system_props(&ctx.layout, &profile_id, &ordered_ids, &mut guard, false)
-            .map_err(|e| format!("system.prop merge failed: {e}"))?;
-        let post_fs = run_post_fs_data_hooks(
-            &ctx.layout,
-            &profile_id,
-            &ordered_ids,
-            &mut guard,
-            false,
-            &customize_cfg,
-        )
-        .map_err(|e| format!("post-fs-data.sh failed: {e}"))?;
-        for (mod_id, out) in post_fs {
-            if out.status_code != 0 {
-                return Err(format!(
-                    "post-fs-data.sh for '{mod_id}' exited with code {}",
-                    out.status_code
-                ));
-            }
-        }
-        let svc = run_service_hooks(
-            &ctx.layout,
-            &profile_id,
-            &ordered_ids,
-            &mut guard,
-            false,
-            &customize_cfg,
-        )
-        .map_err(|e| format!("service.sh failed: {e}"))?;
-        for (mod_id, out) in svc {
-            if out.status_code != 0 {
-                return Err(format!(
-                    "service.sh for '{mod_id}' exited with code {}",
-                    out.status_code
-                ));
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(reason) = hook_res {
-        trigger_safe_mode(&mut ctx, &profile_id, active_ids, root_enabled, &reason)?;
-        return Err(CliError::BootFailure(format!(
-            "runtime boot hook failed, Safe Mode triggered: {reason}"
-        )));
-    }
-
     // Spawn daemon if not already listening
     let sock_path = resolve_socket_path(&ctx.layout);
     if !is_daemon_running(&ctx) {
@@ -215,6 +126,100 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
             sock_path.display()
         ),
     );
+    Ok(())
+}
+
+fn run_policy_hooks(
+    ctx: &mut CliContext,
+    profile_id: &str,
+    root_enabled: bool,
+) -> Result<(), CliError> {
+    // Resolve enabled modules for this profile
+    let registry = ModuleRegistry::new();
+    let installed = registry.list_modules(&ctx.db, profile_id)?;
+    let mut nodes = Vec::new();
+    let mut active_ids = Vec::new();
+
+    for rec in &installed {
+        if rec.enabled {
+            active_ids.push(rec.id.clone());
+        }
+        let mod_dir = ModuleRegistry::profile_module_dir(&ctx.layout, profile_id, &rec.id)?;
+        let sys_files = if mod_dir.join("module.prop").is_file() {
+            ModuleStructure::inspect(&mod_dir)?.system_files
+        } else {
+            Vec::new()
+        };
+        nodes.push(ModuleNode {
+            id: rec.id.clone(),
+            dependencies: rec.dependencies.clone(),
+            conflicts: rec.conflicts.clone(),
+            enabled: rec.enabled,
+            system_files: sys_files,
+        });
+    }
+
+    let ordered_ids = match resolve_modules(&nodes) {
+        Ok(order) => order,
+        Err(err) => {
+            trigger_safe_mode(ctx, profile_id, active_ids, root_enabled, &err.to_string())?;
+            return Err(CliError::BootFailure(format!(
+                "module resolution failed, Safe Mode triggered: {err}"
+            )));
+        }
+    };
+
+    // Host sandbox regression path. Never evidence of Android module activation.
+    let mut guard = BootHookGuard::new();
+    let customize_cfg = CustomizeConfig::default();
+
+    let hook_res: Result<(), String> = (|| {
+        merge_system_props(&ctx.layout, profile_id, &ordered_ids, &mut guard, false)
+            .map_err(|e| format!("system.prop merge failed: {e}"))?;
+        let post_fs = run_post_fs_data_hooks(
+            &ctx.layout,
+            profile_id,
+            &ordered_ids,
+            &mut guard,
+            false,
+            &customize_cfg,
+        )
+        .map_err(|e| format!("post-fs-data.sh failed: {e}"))?;
+        for (mod_id, out) in post_fs {
+            if out.status_code != 0 {
+                return Err(format!(
+                    "post-fs-data.sh for '{mod_id}' exited with code {}",
+                    out.status_code
+                ));
+            }
+        }
+        let svc = run_service_hooks(
+            &ctx.layout,
+            profile_id,
+            &ordered_ids,
+            &mut guard,
+            false,
+            &customize_cfg,
+        )
+        .map_err(|e| format!("service.sh failed: {e}"))?;
+        for (mod_id, out) in svc {
+            if out.status_code != 0 {
+                return Err(format!(
+                    "service.sh for '{mod_id}' exited with code {}",
+                    out.status_code
+                ));
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(reason) = hook_res {
+        trigger_safe_mode(ctx, profile_id, active_ids, root_enabled, &reason)?;
+        return Err(CliError::BootFailure(format!(
+            "runtime boot hook failed, Safe Mode triggered: {reason}"
+        )));
+    }
+
     Ok(())
 }
 
@@ -299,7 +304,7 @@ fn cmd_stop(args: &[String], json_mode: bool) -> Result<(), CliError> {
         "state": "stopped",
         "stopped_pid": stopped_pid,
     });
-    print_output(json_mode, &payload, "Runtime stopped");
+    print_output(json_mode, &payload, "Host policy service stopped");
     Ok(())
 }
 

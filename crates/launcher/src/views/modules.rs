@@ -3,7 +3,7 @@ use crate::theme::{self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED,
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Modules","Review dependencies and edit settings for this profile.");
+    theme::heading(ui,"Modules","Manage local module settings. Android activation is unavailable.");
 
     // Dependency / Conflict / Collision Resolution Banner
     match &state.module_resolution_order {
@@ -12,7 +12,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             theme::banner_frame(SUCCESS_SOFT, SUCCESS).show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
-                        "Module graph valid · {} active module(s) in load order: {}",
+                        "Module graph valid · {} configured module(s) in dependency order: {}",
                         order.len(),
                         if order.is_empty() {
                             "none".to_string()

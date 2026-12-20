@@ -630,7 +630,7 @@ impl LauncherState {
         self.refresh_all()?;
         self.set_status(
             false,
-            format!("Root enabled={enabled} for '{profile_id}' (restart required)"),
+            format!("Saved host root policy={enabled} for '{profile_id}' (restart required)"),
         );
         Ok(())
     }
@@ -673,7 +673,10 @@ impl LauncherState {
             &self.layout,
             &profile_id,
             id,
-            &CustomizeConfig::default(),
+            &CustomizeConfig {
+                block_lifecycle_scripts: self.root_cfg.safe_mode,
+                ..Default::default()
+            },
         )?;
         self.root_cfg.pending_restart = true;
         self.root_cfg.save(&self.root_cfg_path)?;
@@ -720,10 +723,13 @@ impl LauncherState {
             &profile_id,
             zip_path,
             &ZipLimits::default(),
-            &CustomizeConfig::default(),
+            &CustomizeConfig {
+                block_lifecycle_scripts: self.root_cfg.safe_mode,
+                ..Default::default()
+            },
         )?;
         self.module_install_log = format!(
-            "[install_from_zip] profile={profile_id}\nmodule={} v{} ({})\nstatus=installed (sandboxed customize.sh completed)\npending_restart=true\n",
+            "[install_from_zip] profile={profile_id}\nmodule={} v{} ({})\nstatus=stored in host registry\npending_restart=true\n",
             rec.id, rec.version, rec.name
         );
         self.root_cfg.pending_restart = true;
@@ -820,6 +826,9 @@ impl LauncherState {
         self.app_apk_input.clear();
         self.app_splits_input.clear();
         self.confirm_remove = None;
+        self.selected_module_id = None;
+        self.system_prop_editor.clear();
+        self.module_install_log.clear();
         self.root_cfg.active_profile = record.id.clone();
         self.root_cfg.pending_restart |= self.root_enabled != record.root_enabled;
         self.root_cfg.save(&self.root_cfg_path)?;

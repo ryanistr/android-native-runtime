@@ -218,6 +218,9 @@ impl ModuleRegistry {
         // 2. Parse module.prop and inspect structure.
         let prop = ModuleProp::from_file(&staging_dir.path().join("module.prop"))?;
         let structure = ModuleStructure::inspect(staging_dir.path())?;
+        if structure.has_customize_sh && (customize_cfg.block_lifecycle_scripts || profile_id=="default" || !profile_root_enabled) {
+            return Err(ModuleError::PolicyViolation("Installation scripts require enabled profile policy outside safe mode".into()));
+        }
         let enabled = !structure.is_disabled && !structure.is_removed;
 
         // 3. Check dependency/conflict/file-collision graph against existing modules in profile.
@@ -465,6 +468,10 @@ impl ModuleRegistry {
 
         let mod_dir = Self::profile_module_dir(layout, profile_id, module_id)?;
         if mod_dir.join("uninstall.sh").is_file() {
+            let allowed:bool=db.conn().query_row("SELECT root_enabled FROM profiles WHERE id=?1",[profile_id],|row|row.get(0))?;
+            if profile_id=="default" || !allowed || customize_cfg.block_lifecycle_scripts {
+                return Err(ModuleError::PolicyViolation("Uninstall script blocked by profile policy or safe mode. Module retained.".into()));
+            }
             let stage_parent = layout.modules_dir().join(".staging");
             fs::create_dir_all(&stage_parent)?;
             let tmp_dir = TempDir::new_in(&stage_parent)?;

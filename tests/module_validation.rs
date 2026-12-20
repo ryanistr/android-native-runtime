@@ -47,6 +47,12 @@ fn busybox_ndk_module_lifecycle_and_rejections() {
     assert_eq!(code, 0);
     assert_eq!(en_val["module"]["enabled"], true);
 
+    // Scripted mutations fail closed when policy is disabled, without deleting the module.
+    assert_eq!(h.run_anr_json(&["root","disable"]).0,0);
+    assert_eq!(h.run_anr_json(&["module","install",busybox_zip.to_str().unwrap()]).0,3);
+    assert_eq!(h.run_anr_json(&["module","remove","busybox-ndk"]).0,3);
+    assert_eq!(h.run_anr_json(&["module","list"]).1["modules"][0]["enabled"],true);
+    assert_eq!(h.run_anr_json(&["root","enable"]).0,0);
     // 2. Reject path traversal (../) -> ExitCode::PolicyViolation = 3
     let traversal_zip = h.work_path("traversal.zip");
     write_zip(

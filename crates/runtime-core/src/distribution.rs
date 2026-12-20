@@ -30,7 +30,7 @@ pub struct MinimalDistributionSpec {
 }
 
 impl MinimalDistributionSpec {
-    pub const REQUIRED_CORE: [&'static str; 18] = [
+    pub const REQUIRED_CORE: [&'static str; 19] = [
         "init",
         "bionic",
         "art",
@@ -49,6 +49,7 @@ impl MinimalDistributionSpec {
         "input",
         "storage",
         "native_bridge",
+        "embedded_root_infrastructure",
     ];
 
     pub const REQUIRED_DIALOGS: [&'static str; 3] =

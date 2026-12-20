@@ -586,6 +586,9 @@ fn t5_m04_daemon_begin_stopping_from_initializing() {
 #[test]
 fn clean_boot_model_does_not_require_a_superuser_service() {
     assert!(!MinimalDistributionSpec::REQUIRED_CORE.contains(&"rootsvc"));
+    let mut missing = MinimalDistributionSpec::default();
+    missing.retained_core_services.retain(|c| c != "embedded_root_infrastructure");
+    assert!(missing.validate().is_err());
     for require_root_service in [false,true] {
         let mut model=SharedRuntimeDaemon::new(DaemonConfig{require_root_service,..Default::default()});
         model.start_initializing().unwrap();

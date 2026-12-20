@@ -37,6 +37,8 @@ fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let root_enabled = RootPolicyStore::new(&ctx.db).is_root_enabled(&profile_id)?;
     let payload = json!({
         "profile_id": profile_id,
+        "scope":"host_policy",
+        "android_root":{"infrastructure_present":null,"active":null,"overlays_active":null,"runtime_available":false},
         "root_enabled": root_enabled,
         "safe_mode": ctx.root_cfg.safe_mode,
         "pending_restart": ctx.root_cfg.pending_restart,
@@ -44,7 +46,7 @@ fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
     print_output(
         json_mode,
         &payload,
-        &format!("profile={profile_id} root_enabled={root_enabled}"),
+        &format!("profile={profile_id} host_policy_enabled={root_enabled}"),
     );
     Ok(())
 }
@@ -64,13 +66,15 @@ fn cmd_set_enabled(args: &[String], enabled: bool, json_mode: bool) -> Result<()
 
     let payload = json!({
         "profile_id": profile_id,
+        "scope":"host_policy",
+        "android_root":{"infrastructure_present":null,"active":null,"overlays_active":null,"runtime_available":false},
         "root_enabled": enabled,
         "pending_restart": ctx.root_cfg.pending_restart,
     });
     print_output(
         json_mode,
         &payload,
-        &format!("profile={profile_id} root_enabled={enabled}"),
+        &format!("profile={profile_id} host_policy_enabled={enabled}"),
     );
     Ok(())
 }

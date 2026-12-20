@@ -7,6 +7,7 @@ use std::time::Duration;
 /// Configuration for sandboxed module script execution (`customize.sh` / `uninstall.sh`, F-31).
 #[derive(Debug, Clone)]
 pub struct CustomizeConfig {
+    pub block_lifecycle_scripts: bool,
     pub api_level: u32,
     pub sandbox: SandboxConfig,
     pub use_netns: bool,
@@ -17,6 +18,7 @@ pub struct CustomizeConfig {
 impl Default for CustomizeConfig {
     fn default() -> Self {
         Self {
+            block_lifecycle_scripts: false,
             api_level: 34,
             sandbox: SandboxConfig::default(),
             use_netns: true,

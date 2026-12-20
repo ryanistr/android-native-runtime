@@ -179,6 +179,20 @@ fn runtime_config_root_profiles_modules_and_recovery() {
     state.system_prop_editor.push_str("ro.anr.extra=2\n");
     state.save_module_system_prop().unwrap();
 
+    state.set_root_enabled(false).unwrap();
+    assert!(!state.root_enabled);
+    assert!(state.modules[0].enabled);
+    state.switch_profile("custom-test").unwrap();
+    assert!(state.selected_module_id.is_none());
+    assert!(state.system_prop_editor.is_empty());
+    assert!(state.module_install_log.is_empty());
+    assert!(state.root_enabled);
+    assert!(state.modules.is_empty());
+    state.switch_profile("rooted").unwrap();
+    assert!(!state.root_enabled);
+    state.set_root_enabled(true).unwrap();
+    state.load_module_system_prop("demo_mod").unwrap();
+    assert!(state.system_prop_editor.contains("ro.anr.extra=2"));
     // F-56: snapshot & rollback
     let snap = state
         .create_manual_snapshot(Some("before disable".into()))

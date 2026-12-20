@@ -37,6 +37,8 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     let (code, dis_val, _) = h.run_anr_json(&["root", "disable"]);
     assert_eq!(code, 0);
     assert_eq!(dis_val["root_enabled"], false);
+    assert_eq!(dis_val["scope"], "host_policy");
+    assert!(dis_val["android_root"]["active"].is_null());
 
     // ExitCode::PolicyViolation = 3 on --spoof-play-integrity
     let (code, _, _) = h.run_anr_json(&["runtime", "config", "--spoof-play-integrity"]);
@@ -112,7 +114,7 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     ]);
     assert_eq!(code, 3);
 
-    // Set root policy to allow, then exec succeeds
+    // Policy approval never permits host command execution
     let (code, _, _) = h.run_anr_json(&[
         "root",
         "policy",
@@ -154,7 +156,10 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(diag_val["android_runtime"]["available"], false);
     assert!(diag_val["android_runtime"]["stripped_components"].is_null());
     assert!(diag_val["android_runtime"]["retained_components"].is_null());
-    assert_eq!(diag_val["android_runtime"]["image_plan"]["architecture"], "x86_64");
+    assert_eq!(
+        diag_val["android_runtime"]["image_plan"]["architecture"],
+        "x86_64"
+    );
     assert_eq!(diag_val["fps_limit"], 120);
 
     let (code, bench_val, _) = h.run_anr_json(&["bench"]);
@@ -189,6 +194,17 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     let (code, _, _) = h.run_anr_json(&["module", "install", bad_mod.to_str().unwrap()]);
     assert_eq!(code, 0);
 
+    // A disabled policy must leave the failing hook dormant and retain its configuration.
+    assert_eq!(h.run_anr_json(&["root", "disable"]).0, 0);
+    assert_eq!(h.run_anr_json(&["policy-service", "start"]).0, 0);
+    assert_eq!(h.run_anr_json(&["policy-service", "stop"]).0, 0);
+    let (_, stored, _) = h.run_anr_json(&["module", "list"]);
+    assert_eq!(stored["modules"][0]["id"], "bad-hook");
+    assert_eq!(stored["modules"][0]["enabled"], true);
+    let (_, off, _) = h.run_anr_json(&["root", "status"]);
+    assert_eq!(off["root_enabled"], false);
+    assert!(off["android_root"]["active"].is_null());
+    assert_eq!(h.run_anr_json(&["root", "enable"]).0, 0);
     let (code, _, _) = h.run_anr_json(&["policy-service", "start"]);
     assert_eq!(code, 5);
 

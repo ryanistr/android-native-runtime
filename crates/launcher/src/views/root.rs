@@ -7,7 +7,7 @@ use eframe::egui;
 use root_manager::policy_store::RootDecision;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Root access","Manage local policies. Guest superuser execution is unavailable.");
+    theme::heading(ui,"Root access","Manage local policies. Android root status is unavailable until a local runtime is connected.");
 
     let is_default_profile = state.active_profile_id() == "default";
 
@@ -21,7 +21,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             if state.root_enabled {
                 theme::status_badge(ui, "Policy enabled", WARNING, WARNING_SOFT);
             } else {
-                theme::status_badge(ui, "Unrooted", SUCCESS, SUCCESS_SOFT);
+                theme::status_badge(ui, "Policy off", SUCCESS, SUCCESS_SOFT);
             }
         });
         ui.add_space(theme::XS);
@@ -38,7 +38,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             if ui
                 .checkbox(
                     &mut desired,
-                    "Allow root requests for this profile",
+                    "Allow requests in the host policy service",
                 )
                 .changed()
             {
