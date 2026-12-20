@@ -136,7 +136,9 @@ fn snapshot_and_app_storage_crud_isolation() {
     assert!(app_root.join("translated").is_dir());
 
     assert_eq!(apps.list_applications().unwrap().len(), 1);
-    assert!(apps.remove_application("com.HoYoverse.hkrpgoversea").unwrap());
+    assert!(!apps.remove_application("rooted", "com.HoYoverse.hkrpgoversea").unwrap());
+    assert!(app_root.exists());
+    assert!(apps.remove_application("default", "com.HoYoverse.hkrpgoversea").unwrap());
     assert!(!app_root.exists());
     assert_eq!(apps.list_applications().unwrap().len(), 0);
 }

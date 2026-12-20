@@ -68,6 +68,7 @@ pub fn sync_pms_library(
                         )?;
                         added.push(entry.package_name.clone());
                     }
+                    Some(existing) if existing.profile_id != profile_id => continue,
                     Some(existing) => {
                         verify_matching_signature(
                             &existing.sig_sha256,
@@ -131,6 +132,13 @@ fn sync_from_local_apks(
     pkg_dirs.sort();
 
     for pkg_dir in pkg_dirs {
+        let Some(name)=pkg_dir.file_name().and_then(|n|n.to_str()) else {continue;};
+        if name.starts_with('.') || pkg_dir.is_symlink() || pkg_dir.join("apk.previous").try_exists()? {continue;}
+        match storage.get_application(name)? {
+            Some(record) if record.profile_id!=profile_id=>continue,
+            None if profile_id!="default" || pkg_dir.join("data").try_exists()?=>continue,
+            _=>{}
+        }
         let apk_dir = pkg_dir.join("apk");
         if !apk_dir.is_dir() {
             continue;
@@ -154,6 +162,8 @@ fn sync_from_local_apks(
             continue;
         };
         let parsed = parse_apk_file(&apk_path)?;
+        if parsed.is_split {return Err(PackageError::Validation("missing base APK".into()));}
+        if pkg_dir.file_name() != Some(parsed.package_name.as_ref()) {return Err(PackageError::PolicyViolation("package directory mismatch".into()));}
         let apk_path_str = apk_path.to_string_lossy().to_string();
 
         match storage.get_application(&parsed.package_name)? {
@@ -169,12 +179,14 @@ fn sync_from_local_apks(
                 )?;
                 added.push(parsed.package_name);
             }
-            Some(existing) => {
+            Some(existing) if existing.profile_id != profile_id => continue,
+                    Some(existing) => {
                 verify_matching_signature(
                     &existing.sig_sha256,
                     &parsed.sig_sha256,
                     &format!("local APK rescan for '{}'", parsed.package_name),
                 )?;
+                if existing.version_code>parsed.version_code{return Err(PackageError::PolicyViolation("local downgrade rejected".into()));}
                 if existing.version_code != parsed.version_code {
                     storage.upsert_application(
                         &parsed.package_name,

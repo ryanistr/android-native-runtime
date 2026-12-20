@@ -29,10 +29,7 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert!(arr.iter().any(|p| p["id"] == "default" && p["active"] == true && p["root_enabled"] == false));
     assert!(arr.iter().any(|p| p["id"] == "rooted" && p["root_enabled"] == true));
 
-    // Explicit root enable/disable on default profile succeeds (initializes with root_enabled = false)
-    let (code, en_val, _) = h.run_anr_json(&["root", "enable"]);
-    assert_eq!(code, 0);
-    assert_eq!(en_val["root_enabled"], true);
+    assert_eq!(h.run_anr_json(&["root","enable"]).0,3);
     let (code, dis_val, _) = h.run_anr_json(&["root", "disable"]);
     assert_eq!(code, 0);
     assert_eq!(dis_val["root_enabled"], false);
@@ -118,7 +115,7 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     ]);
     assert_eq!(code, 0);
 
-    let (code, exec_val, _) = h.run_anr_json(&[
+    let (code, _, _) = h.run_anr_json(&[
         "root",
         "exec",
         "--package",
@@ -129,9 +126,7 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
         "/bin/echo",
         "hello-anr-su",
     ]);
-    assert_eq!(code, 0);
-    assert_eq!(exec_val["allowed"], true);
-    assert!(exec_val["stdout"].as_str().unwrap().contains("hello-anr-su"));
+    assert_eq!(code, 3, "even an allowed policy cannot dispatch host commands");
 
     // Root audit log recorded both deny and allow
     let (code, audit_val, _) = h.run_anr_json(&["root", "audit", "--limit", "10"]);
@@ -142,8 +137,9 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     let (code, diag_val, _) = h.run_anr_json(&["diag"]);
     assert_eq!(code, 0);
     assert_eq!(diag_val["policy_gate_enforced"], true);
-    assert_eq!(diag_val["android_runtime"]["headless"], true);
-    assert_eq!(diag_val["android_runtime"]["art"], true);
+    assert!(diag_val["android_runtime"]["headless"].is_null());
+    assert!(diag_val["android_runtime"]["art"].is_null());
+    assert_eq!(diag_val["android_runtime"]["available"], false);
     assert_eq!(diag_val["fps_limit"], 120);
 
     let (code, bench_val, _) = h.run_anr_json(&["bench"]);

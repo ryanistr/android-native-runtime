@@ -101,6 +101,8 @@ fn apps_install_launch_shortcut_and_remove() {
     )
     .unwrap();
 
+    #[path="../../../tests/common/sign.rs"] mod sign;
+    sign::sign(&apk_path,false);
     state.install_app(&[apk_path]).unwrap();
     assert_eq!(state.apps.len(), 1);
     assert_eq!(state.apps[0].package_name, "com.anr.launcher.test");

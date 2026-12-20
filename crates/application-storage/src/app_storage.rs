@@ -31,6 +31,8 @@ pub struct AppDirs {
 
 #[derive(Debug, Error)]
 pub enum AppStorageError {
+    #[error("application belongs to another profile")]
+    ForeignProfile,
     #[error("database error: {0}")]
     Db(#[from] DbError),
     #[error("SQLite error: {0}")]
@@ -86,7 +88,7 @@ impl<'a> AppStorageStore<'a> {
             .map(|e| e.installed_at)
             .unwrap_or_else(|| now.clone());
 
-        self.db.conn().execute(
+        let changed = self.db.conn().execute(
             "INSERT INTO applications (package_name, version_name, version_code, apk_path, sig_sha256, profile_id, abi, installed_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(package_name) DO UPDATE SET
@@ -96,7 +98,7 @@ impl<'a> AppStorageStore<'a> {
                sig_sha256 = excluded.sig_sha256,
                profile_id = excluded.profile_id,
                abi = excluded.abi,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at WHERE applications.profile_id = excluded.profile_id",
             params![
                 package_name,
                 version_name,
@@ -109,6 +111,7 @@ impl<'a> AppStorageStore<'a> {
                 now
             ],
         )?;
+        if changed == 0 {return Err(AppStorageError::ForeignProfile);}
 
         Ok(AppRecord {
             package_name: package_name.to_string(),
@@ -174,12 +177,13 @@ impl<'a> AppStorageStore<'a> {
         Ok(out)
     }
 
-    pub fn remove_application(&self, package_name: &str) -> Result<bool, AppStorageError> {
-        let count = self.db.conn().execute(
-            "DELETE FROM applications WHERE package_name = ?1",
-            params![package_name],
-        )?;
+    pub fn remove_application(&self, profile: &str, package_name: &str) -> Result<bool, AppStorageError> {
         let app_dir = self.layout.app_dir(package_name)?;
+        let count = self.db.conn().execute(
+            "DELETE FROM applications WHERE package_name = ?1 AND profile_id = ?2",
+            params![package_name, profile],
+        )?;
+        if count == 0 { return Ok(false); }
         if app_dir.exists() {
             fs::remove_dir_all(app_dir)?;
         }

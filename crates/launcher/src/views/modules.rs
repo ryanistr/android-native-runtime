@@ -3,10 +3,11 @@ use crate::theme::{self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED,
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui, "Installed Modules & Config", "F-51 · Enable/disable systemless modules, inspect dependency/conflict warnings, and edit system.prop.");
+    theme::heading(ui,"Modules","Review dependencies and edit settings for this profile.");
 
     // Dependency / Conflict / Collision Resolution Banner
     match &state.module_resolution_order {
+        Ok(order) if order.is_empty()=>{},
         Ok(order) => {
             theme::banner_frame(SUCCESS_SOFT, SUCCESS).show(ui, |ui| {
                 ui.label(

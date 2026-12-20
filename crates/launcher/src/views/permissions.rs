@@ -5,15 +5,11 @@ use crate::theme::{
 };
 use eframe::egui;
 use root_manager::policy_store::RootDecision;
-use std::thread;
-use std::time::Duration;
+
+
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(
-        ui,
-        "Root Permissions & Live Prompt",
-        "F-53 · Per-app Allow/Deny/Prompt policies in state.db and live su authorization modal.",
-    );
+    theme::heading(ui,"Permissions","Choose which apps may request root access in this profile.");
 
     // Add/Update Policy Card
     theme::card(ui, |ui| {
@@ -52,30 +48,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Save Policy").clicked() {
                 let pkg = state.perm_pkg_input.trim().to_string();
-                let uid = state.perm_uid_input.trim().parse::<u32>().unwrap_or(10000);
+                let Ok(uid) = state.perm_uid_input.trim().parse::<u32>() else {state.set_status(true,"Enter a numeric Android UID.");return;};
                 let dec = state.perm_decision_input;
                 if let Err(e) = state.set_root_policy(&pkg, uid, dec) {
                     state.set_status(true, e.to_string());
                 }
-            }
-            if theme::secondary_button(ui, "Simulate Live su Prompt").clicked() {
-                let broker = state.prompt_broker.clone();
-                let profile_id = state.active_profile_id().to_string();
-                let pkg = if state.perm_pkg_input.trim().is_empty() {
-                    "com.anr.demo.shell".to_string()
-                } else {
-                    state.perm_pkg_input.trim().to_string()
-                };
-                let uid = state.perm_uid_input.trim().parse::<u32>().unwrap_or(10042);
-                thread::spawn(move || {
-                    let _ = broker.request_and_wait(
-                        &profile_id,
-                        &pkg,
-                        uid,
-                        "id && ls /data/local/tmp",
-                        Duration::from_secs(30),
-                    );
-                });
             }
         });
     });

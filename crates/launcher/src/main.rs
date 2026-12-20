@@ -59,7 +59,7 @@ fn main() {
 
     if smoke_verify {
         println!(
-            "anr-launcher smoke-test OK: verified all {} views (F-48..F-56)",
+            "anr-launcher smoke-test OK: verified all {} views",
             NavTab::ALL.len()
         );
     } else if args.iter().any(|a| a == "--smoke-test") {

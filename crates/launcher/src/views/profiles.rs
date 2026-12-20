@@ -7,11 +7,7 @@ use application_storage::profile::ProfileKind;
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(
-        ui,
-        "Runtime Profiles Switcher & Manager",
-        "F-54 · Switch, create, clone, or delete isolated default/rooted/custom profiles.",
-    );
+    theme::heading(ui,"Profiles","Switch between local libraries and keep their settings separate.");
 
     // Create / Clone Profile Card
     theme::card(ui, |ui| {

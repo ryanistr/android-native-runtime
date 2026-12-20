@@ -28,18 +28,30 @@ impl PackageManager {
                 "invalid Android package name".into(),
             ));
         }
-        let path = layout.profile_dir(profile)?.join("adb-serial");
-        let config = fs::read_to_string(&path).map_err(|e| {
-            PackageError::Guest(format!(
-                "cannot read {} ({e}). Configure this profile with a trusted Android guest serial",
-                path.display()
-            ))
-        })?;
-        let serial = config.trim();
-        if serial.is_empty() || serial.starts_with('-') || serial.chars().any(char::is_whitespace) {
-            return Err(PackageError::Validation("expected one adb serial".into()));
+        let serial = check_guest(layout,profile)?;
+        let dir=layout.app_dir(package)?.join("apk");
+        let mut local=Vec::new();
+        for item in fs::read_dir(&dir)? {
+            let path=item?.path();
+            if !path.extension().is_some_and(|ext|ext=="apk"){continue;}
+            let bytes=fs::read(path)?;
+            let parsed=crate::parse_apk_bytes(&bytes)?;
+            if parsed.package_name!=package || parsed.sig_sha256!=app.sig_sha256 || parsed.version_code!=app.version_code {
+                return Err(PackageError::PolicyViolation("local APK identity changed".into()));
+            }
+            local.push(translation_cache::sha256_hex(&bytes));
         }
-
+        if local.is_empty() || !dir.join("base.apk").is_file(){return Err(PackageError::Guest("import the base APK and installed splits individually before launch".into()));}
+        let paths = shell(&serial,&["pm","path",package])?;
+        let mut remote=Vec::new();
+        for line in paths.lines(){
+            let path=line.trim().strip_prefix("package:/").filter(|p|p.ends_with(".apk") && p.bytes().all(|b|b.is_ascii_alphanumeric() || b"/.-_~=+".contains(&b))).ok_or_else(||PackageError::Guest("invalid Android package path".into()))?;
+            let hash=shell(&serial,&["sha256sum",&format!("/{path}")])?;
+            remote.push(hash.split_whitespace().next().unwrap_or_default().to_ascii_lowercase());
+        }
+        local.sort();remote.sort();
+        if local!=remote{return Err(PackageError::Guest("Android APKs differ from the signed local package. Check the installed version and splits.".into()));}
+        let serial=serial.as_str();
         let output = Command::new("timeout")
             .args([
                 "-k",
@@ -126,4 +138,33 @@ mod tests {
         }
         assert!(confirmed_activity("org.example", ok, "Error: denied").is_err());
     }
+}
+
+fn shell(serial:&str,args:&[&str])->Result<String,PackageError>{
+    let output=Command::new("timeout").args(["-k","1s","8s","adb","-s",serial,"shell"]).args(args).output().map_err(|e|PackageError::Guest(e.to_string()))?;
+    if !output.status.success(){return Err(PackageError::Guest(format!("Android {} check failed ({})",args[0],output.status)));}
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Check the selected guest only. This is a point-in-time probe, not a boot request.
+pub fn check_guest(layout:&StorageLayout,profile:&str)->Result<String,PackageError>{
+        let path = layout.profile_dir(profile)?.join("adb-serial");
+        let config = fs::read_to_string(&path).map_err(|e| {
+            PackageError::Guest(format!(
+                "cannot read {} ({e}). Configure this profile with a trusted Android guest serial",
+                path.display()
+            ))
+        })?;
+        let serial = config.trim();
+        if serial.is_empty() || serial.starts_with('-') || serial.chars().any(char::is_whitespace) {
+            return Err(PackageError::Validation("expected one adb serial".into()));
+        }
+
+    if shell(serial,&["getprop","sys.boot_completed"])?!="1" {return Err(PackageError::Guest("Android has not finished booting".into()));}
+    for service in ["activity","package","window","SurfaceFlinger"]{
+        if shell(serial,&["service","check",service])?!=format!("Service {service}: found"){
+            return Err(PackageError::Guest(format!("{service} unavailable")));
+        }
+    }
+    Ok(serial.to_owned())
 }

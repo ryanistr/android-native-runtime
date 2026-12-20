@@ -54,9 +54,11 @@ impl PackageManager {
         validate_safe_segment(profile_id, "profile_id")?;
         ensure_signature_preservation_allowed()?;
 
-        let bundle = parse_app_bundle(apk_paths)?;
+        let staged = StagedPackage::prepare(layout,apk_paths)?;
+        let bundle = parse_app_bundle(&staged.files.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
         let pkg = &bundle.base.package_name;
 
+        let tx = db.conn().unchecked_transaction()?;
         let storage = AppStorageStore::new(db, layout);
         if storage.get_application(pkg)?.is_some() {
             return Err(PackageError::DependencyOrCollision(format!(
@@ -65,8 +67,8 @@ impl PackageManager {
         }
 
         let app_dirs = storage.ensure_app_dirs(pkg)?;
-        let installed_apks = copy_apks_untouched(&app_dirs.apk, apk_paths)?;
-        save_native_libs_manifest(&app_dirs.apk, &bundle.merged_native_libs)?;
+        let installed_apks = staged.destinations(&app_dirs.apk);
+        save_native_libs_manifest(staged.dir.path(), &bundle.merged_native_libs)?;
 
         let primary_apk_path = installed_apks
             .first()
@@ -83,6 +85,7 @@ impl PackageManager {
             &bundle.primary_abi,
         )?;
 
+        staged.publish(&app_dirs.apk,tx)?;
         Ok(InstallResult {
             record,
             installed_apks,
@@ -107,7 +110,8 @@ impl PackageManager {
         validate_safe_segment(profile_id, "profile_id")?;
         ensure_signature_preservation_allowed()?;
 
-        let bundle = parse_app_bundle(apk_paths)?;
+        let staged = StagedPackage::prepare(layout,apk_paths)?;
+        let bundle = parse_app_bundle(&staged.files.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
         let pkg = &bundle.base.package_name;
 
         let existing = AppStorageStore::new(db, layout)
@@ -158,9 +162,11 @@ impl PackageManager {
             },
         )?;
 
+        let tx = db.conn().unchecked_transaction()?;
         let storage = AppStorageStore::new(db, layout);
         let app_dirs = storage.ensure_app_dirs(pkg)?;
 
+        if storage.get_application(pkg)?.as_ref()!=Some(&existing) {return Err(PackageError::DependencyOrCollision("package changed during update".into()));}
         let old_libs = load_native_libs_manifest(&app_dirs.apk)?;
         let native_libs_changed = native_libs_differ(&old_libs, &bundle.merged_native_libs);
 
@@ -172,8 +178,8 @@ impl PackageManager {
             false
         };
 
-        let installed_apks = copy_apks_untouched(&app_dirs.apk, apk_paths)?;
-        save_native_libs_manifest(&app_dirs.apk, &bundle.merged_native_libs)?;
+        let installed_apks = staged.destinations(&app_dirs.apk);
+        save_native_libs_manifest(staged.dir.path(), &bundle.merged_native_libs)?;
 
         let primary_apk_path = installed_apks
             .first()
@@ -190,6 +196,7 @@ impl PackageManager {
             &bundle.primary_abi,
         )?;
 
+        staged.publish(&app_dirs.apk,tx)?;
         Ok(UpdateResult {
             record,
             previous_version_code: existing.version_code,
@@ -204,12 +211,17 @@ impl PackageManager {
         &self,
         db: &StateDb,
         layout: &StorageLayout,
+        profile: &str,
         package_name: &str,
     ) -> Result<bool, PackageError> {
         validate_safe_segment(package_name, "package_name")?;
+        let tx = db.conn().unchecked_transaction()?;
+        let Some(record) = self.get_app(db,layout,package_name)? else {return Ok(false)};
+        if record.profile_id != profile { return Err(PackageError::PolicyViolation("package belongs to another profile".into())); }
         let cache = TranslationCacheStore::new(db, layout);
         let _ = cache.invalidate_package(package_name)?;
-        let removed = AppStorageStore::new(db, layout).remove_application(package_name)?;
+        let removed = AppStorageStore::new(db, layout).remove_application(profile, package_name)?;
+        tx.commit()?;
         Ok(removed)
     }
 
@@ -248,55 +260,42 @@ impl PackageManager {
     }
 }
 
-fn copy_apks_untouched(apk_dir: &Path, apk_paths: &[&Path]) -> Result<Vec<PathBuf>, PackageError> {
-    fs::create_dir_all(apk_dir)?;
-    let stage_dir = tempfile::Builder::new()
-        .prefix(".apk_stage_")
-        .tempdir_in(apk_dir)?;
-
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(apk_paths.len());
-    for (idx, src) in apk_paths.iter().enumerate() {
-        let dest_name = if idx == 0 {
-            let ext = src
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("apk");
-            format!("base.{ext}")
-        } else {
-            let stem = src
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("split.apk");
-            format!("split_{idx}_{stem}")
-        };
-        let stage_path = stage_dir.path().join(&dest_name);
-        fs::copy(src, &stage_path)?;
-        staged.push((stage_path, apk_dir.join(dest_name)));
-    }
-
-    // All copies succeeded; now remove old .apk files and move staged APKs into place
-    if apk_dir.is_dir() {
-        for entry in fs::read_dir(apk_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file()
-                && path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("apk"))
-                    .unwrap_or(false)
-            {
-                let _ = fs::remove_file(path);
-            }
+// Verify private copies and publish those same bytes, even if the original
+// paths change while the verifier is running.
+struct StagedPackage {dir:tempfile::TempDir, files:Vec<PathBuf>}
+impl StagedPackage {
+    fn prepare(layout:&StorageLayout, sources:&[&Path])->Result<Self,PackageError>{
+        fs::create_dir_all(layout.applications_dir())?;
+        let dir=tempfile::Builder::new().prefix(".staged-").tempdir_in(layout.applications_dir())?;
+        let mut files=Vec::new();
+        for (i,src) in sources.iter().enumerate(){
+            let ext=src.extension().and_then(|v|v.to_str()).unwrap_or("apk").to_ascii_lowercase();
+            let name=if i==0 {format!("base.{ext}")}else{format!("split_{i}.apk")};
+            let path=dir.path().join(name);
+            fs::copy(src,&path)?;
+            files.push(path);
         }
+        Ok(Self{dir,files})
     }
-
-    let mut installed = Vec::with_capacity(staged.len());
-    for (stage_path, dest) in staged {
-        fs::rename(&stage_path, &dest)?;
-        installed.push(dest);
+    fn destinations(&self,dir:&Path)->Vec<PathBuf>{
+        self.files.iter().map(|p|dir.join(p.file_name().unwrap())).collect()
     }
-    Ok(installed)
+    fn publish(self, live:&Path, tx:rusqlite::Transaction<'_>)->Result<(),PackageError>{
+        let backup=live.with_file_name("apk.previous");
+        if backup.try_exists()? {return Err(PackageError::DependencyOrCollision("previous APK backup needs reconciliation".into()));}
+        fs::rename(live,&backup)?;
+        if let Err(e)=fs::rename(self.dir.path(),live){
+            fs::rename(backup,live)?;
+            return Err(e.into());
+        }
+        if let Err(e)=tx.commit(){
+            fs::rename(live,self.dir.path())?;
+            fs::rename(backup,live)?;
+            return Err(e.into());
+        }
+        fs::remove_dir_all(backup)?;
+        Ok(())
+    }
 }
 
 fn save_native_libs_manifest(

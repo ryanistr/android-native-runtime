@@ -6,7 +6,7 @@ use crate::{
 };
 use eframe::egui::{self, *};
 use root_manager::policy_store::RootDecision;
-use runtime_core::lifecycle::DaemonState;
+
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +22,9 @@ pub struct LauncherApp {
     pub view_step: usize,
     pub rendered_views: BTreeSet<NavTab>,
     pub theme_applied: bool,
+    guest_check: Option<std::thread::JoinHandle<Result<String,package_manager::PackageError>>>,
+    checked_profile:String,
+    guest_ok:Option<bool>,
 }
 
 impl LauncherApp {
@@ -33,6 +36,9 @@ impl LauncherApp {
             view_step: 0,
             rendered_views: BTreeSet::new(),
             theme_applied: false,
+            guest_check:None,
+            checked_profile:String::new(),
+            guest_ok:None,
         }
     }
 
@@ -48,80 +54,42 @@ impl LauncherApp {
                     ui.add_space(MD);
                     ui.separator();
                     ui.add_space(SM);
-                    // DaemonState badge
-                    let d_state = self.state.daemon.state().clone();
-                    let (d_label, d_fg, d_bg) = match d_state {
-                        DaemonState::Stopped => ("Daemon: Stopped", TEXT_MUTED, theme::BG_ELEVATED),
-                        DaemonState::Initializing => ("Daemon: Initializing", WARNING, WARNING_SOFT),
-                        DaemonState::Ready => ("Daemon: Ready", SUCCESS, SUCCESS_SOFT),
-                        DaemonState::Active => ("Daemon: Active", ACCENT, ACCENT_SOFT),
-                        DaemonState::Idle => ("Daemon: Idle", TEXT_MUTED, theme::BG_ELEVATED),
-                        DaemonState::Stopping => ("Daemon: Stopping", WARNING, WARNING_SOFT),
-                        DaemonState::SafeMode => ("Daemon: SafeMode", DANGER, DANGER_SOFT),
-                    };
-                    theme::status_badge(ui, d_label, d_fg, d_bg);
-
-                    // Active profile badge
-                    let prof_label = format!(
-                        "Profile: {} ({})",
-                        self.state.active_profile_id(),
-                        if self.state.root_enabled { "rooted" } else { "unrooted" }
-                    );
-                    theme::status_badge(ui, &prof_label, ACCENT, ACCENT_SOFT);
-
-                    // SafeMode badge
-                    if self.state.root_cfg.safe_mode {
-                        theme::status_badge(ui, "SAFE MODE", DANGER, DANGER_SOFT);
+                    if self.checked_profile!=self.state.active_profile_id(){
+                        self.guest_ok=None;
+                        self.guest_check=None;
+                        self.checked_profile=self.state.active_profile_id().to_string();
+                        self.state.confirm_remove=None;
                     }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if matches!(
-                            self.state.daemon.state(),
-                            DaemonState::Stopped | DaemonState::SafeMode
-                        ) {
-                            if theme::primary_button(ui, "Start Runtime").clicked() {
-                                if let Err(e) = self.state.start_runtime() {
-                                    self.state.set_status(true, e.to_string());
-                                }
-                            }
-                        } else {
-                            if theme::secondary_button(ui, "Stop").clicked() {
-                                if let Err(e) = self.state.stop_runtime() {
-                                    self.state.set_status(true, e.to_string());
-                                }
-                            }
-                            if theme::secondary_button(ui, "Restart").clicked() {
-                                if let Err(e) = self.state.restart_runtime() {
-                                    self.state.set_status(true, e.to_string());
-                                }
-                            }
+                    if self.guest_check.as_ref().is_some_and(|job|job.is_finished()){
+                        let result=self.guest_check.take().unwrap().join();
+                        self.guest_ok=Some(matches!(result,Ok(Ok(_))));
+                        match result{
+                            Ok(Ok(_))=>self.state.set_status(false,"Android boot and display services responded."),
+                            Ok(Err(e))=>self.state.set_status(true,e.to_string()),
+                            Err(_)=>self.state.set_status(true,"Android check failed."),
                         }
+                    }
+                    let busy=self.guest_check.is_some();
+                    if busy {ctx.request_repaint_after(std::time::Duration::from_millis(120));}
+                    let (label,color)=match (busy,self.guest_ok){
+                        (true,_)=>("Checking Android…",ACCENT),
+                        (_,Some(true))=>("Last check passed",SUCCESS),
+                        (_,Some(false))=>("Android unavailable",WARNING),
+                        _=>("Android unchecked",TEXT_MUTED),
+                    };
+                    let (dot,_) = ui.allocate_exact_size(Vec2::splat(SM),Sense::hover());
+                    ui.painter().circle_filled(dot.center(),XS,color);
+                    ui.label(RichText::new(label).color(color).size(SMALL));
+                    if self.state.root_cfg.safe_mode {theme::status_badge(ui,"Safe mode",WARNING,WARNING_SOFT);}
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                        if ui.add_enabled_ui(!busy,|ui|theme::secondary_button(ui,"Check Android")).inner.clicked(){
+                            let layout=self.state.layout.clone();
+                            let profile=self.checked_profile.clone();
+                            self.guest_check=Some(std::thread::spawn(move||package_manager::check_guest(&layout,&profile)));
+                        }
+                        if self.state.root_cfg.pending_restart {ui.label(RichText::new("Changes pending").size(SMALL).color(WARNING));}
                     });
                 });
-
-                // pending_restart banner
-                if self.state.root_cfg.pending_restart {
-                    ui.add_space(6.0);
-                    theme::banner_frame(WARNING_SOFT, WARNING).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Configuration, root, or module changes require a runtime restart.",
-                                )
-                                .color(WARNING)
-                                .strong(),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if theme::primary_button(ui, "Restart Runtime").clicked() {
-                                    if let Err(e) = self.state.restart_runtime() {
-                                        self.state.set_status(true, e.to_string());
-                                    }
-                                }
-                            });
-                        });
-                    });
-                }
-
                 // Status / error banner
                 if let Some((is_err, msg)) = self.state.status_banner.clone() {
                     ui.add_space(6.0);
@@ -147,7 +115,7 @@ impl LauncherApp {
     fn render_sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("sidebar_nav")
             .resizable(false)
-            .exact_width(XL * 11.)
+            .exact_width(XL * 9.)
             .frame(
                 Frame::none()
                     .fill(BG_BASE)
@@ -158,7 +126,7 @@ impl LauncherApp {
                 ui.horizontal(|ui| {
                     ui.add_space(MD);
                     ui.label(
-                        RichText::new("NAVIGATION")
+                        RichText::new("WORKSPACE")
                             .monospace()
                             .size(META)
                             .color(TEXT_MUTED),
@@ -226,13 +194,6 @@ impl LauncherApp {
                                 },
                                 fg,
                             );
-                            p.text(
-                                r.right_center() - vec2(MD, 0.),
-                                Align2::RIGHT_CENTER,
-                                tab.feature_tag(),
-                                FontId::monospace(META),
-                                TEXT_MUTED,
-                            );
                             if response.clicked() {
                                 self.state.active_tab = tab;
                             }
@@ -242,7 +203,7 @@ impl LauncherApp {
                     ui.horizontal(|ui| {
                         ui.add_space(MD);
                         ui.label(
-                            RichText::new("v0.1.0 · Clean-Room Runtime")
+                            RichText::new(format!("Profile  /  {}", self.state.active_profile_id()))
                                 .monospace()
                                 .size(META)
                                 .color(TEXT_MUTED),
@@ -258,7 +219,7 @@ impl LauncherApp {
             return;
         };
 
-        egui::Window::new("Superuser Authorization Request (F-53)")
+        egui::Window::new("Root access request")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -398,7 +359,7 @@ mod tests {
             app.state.active_tab = tab;
             // Allow two passes for egui grids to measure labels before layout.
             let mut width = 0.0;
-            let available = 960.0 - XL * 11.0 - MD - LG * 2.0;
+            let available = 960.0 - XL * 9.0 - MD - LG * 2.0;
             for _ in 0..2 {
                 let _ = ctx.run(RawInput::default(), |ctx| {
                     CentralPanel::default().show(ctx, |ui| {

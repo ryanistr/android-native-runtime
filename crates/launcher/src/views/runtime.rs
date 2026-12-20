@@ -3,11 +3,7 @@ use crate::theme::{self, TEXT_MUTED};
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(
-        ui,
-        "Runtime & Performance Config",
-        "F-49 · Configure CPU, memory, display, FPS cap, GPU backend, and ARM64 translator.",
-    );
+    theme::heading(ui,"Performance","Save preferences for CPU, memory and graphics. Connected guests keep their current settings.");
 
     theme::card(ui, |ui| {
         ui.spacing_mut().slider_width =

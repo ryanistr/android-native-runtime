@@ -3,11 +3,7 @@ use crate::theme::{self, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNIN
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(
-        ui,
-        "Recovery & Safe Mode",
-        "F-56 · Toggle/reset Safe Mode, create manual snapshots, and one-click rollback.",
-    );
+    theme::heading(ui,"Recovery","Manage safe mode and restore saved configuration. Snapshots exclude game data.");
 
     // Safe Mode Card
     theme::card(ui, |ui| {

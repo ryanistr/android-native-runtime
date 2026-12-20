@@ -1,6 +1,7 @@
 pub mod apk;
 pub mod error;
 mod launch;
+pub use launch::check_guest;
 pub mod manager;
 pub mod pms_sync;
 pub mod signature;
@@ -98,6 +99,56 @@ mod tests {
     }
 
     #[test]
+    fn reject_unsigned_and_modified_signed_apks() {
+        let (tmp,layout,db)=setup_env();
+        let path=tmp.path().join("fixture.apk");
+        let data=build_stored_zip(&[
+            ("AndroidManifest.xml",br#"<manifest package="org.example.test" android:versionCode="7"/>"#),
+            ("META-INF/CERT.RSA",b"fake"),
+            ("anr-manifest.json",br#"{"package_name":"org.example.other","version_code":99}"#),
+        ]);
+        fs::write(&path,&data).unwrap();
+        let pm=PackageManager::new();
+        assert!(matches!(pm.install_app(&db,&layout,"default",&[&path]),Err(PackageError::PolicyViolation(_))));
+        crate::sign::sign(&path,false);
+        let apk=parse_apk_file(&path).unwrap();
+        assert_eq!(apk.primary_abi,"unknown");
+        assert_eq!(apk.package_name,"org.example.test");
+        assert_eq!(apk.version_code,7);
+        let mut bytes=fs::read(&path).unwrap();
+        let index=bytes.windows(16).position(|w|w==b"org.example.test").unwrap();
+        bytes[index]^=1;
+        assert!(extract_apk_signature(&bytes).is_err());
+        assert!(pm.list_apps(&db,&layout,None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_database_commit_restores_apks_and_saved_data(){
+        let (tmp,layout,mut db)=setup_env();
+        let path=tmp.path().join("fixture.apk");
+        let write_version=|version|{
+            let manifest=format!(r#"<manifest package="org.example.test" android:versionCode="{version}"/>"#);
+            fs::write(&path,build_stored_zip(&[("AndroidManifest.xml",manifest.as_bytes())])).unwrap();
+            crate::sign::sign(&path,false);
+        };
+        let pm=PackageManager::new();
+        write_version(1);
+        let installed=pm.install_app(&db,&layout,"default",&[&path]).unwrap();
+        let original=fs::read(&path).unwrap();
+        let save=layout.app_dir("org.example.test").unwrap().join("data/save");
+        fs::write(&save,b"saved").unwrap();
+        db.conn().execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_commit AFTER UPDATE ON applications BEGIN INSERT INTO child VALUES(1); END;").unwrap();
+        write_version(2);
+        assert!(matches!(pm.update_app(&mut db,&layout,"default",&[&path]),Err(PackageError::Sqlite(_))));
+        assert_eq!(fs::read(&installed.installed_apks[0]).unwrap(),original);
+        assert_eq!(fs::read(save).unwrap(),b"saved");
+        assert_eq!(pm.get_app(&db,&layout,"org.example.test").unwrap().unwrap().version_code,1);
+    }
+
+    #[test]
     fn reject_traversal_and_signature_mutation() {
         let bad_zip = build_stored_zip(&[("../evil.txt", b"pwn")]);
         let err = parse_apk_bytes(&bad_zip).unwrap_err();
@@ -127,6 +178,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_v1, false);
         fs::write(
             &split_v1,
             build_stored_zip(&[
@@ -139,6 +191,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&split_v1, false);
 
         let res = pm
             .install_app(&db, &layout, "default", &[base_v1.as_path(), split_v1.as_path()])
@@ -175,6 +228,21 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_v2, false);
+        assert!(parse_app_bundle(&[&base_v2,&split_v1]).is_err());
+        fs::write(
+            &split_v1,
+            build_stored_zip(&[
+                (
+                    "AndroidManifest.xml",
+                    br#"<manifest package="com.anr.game" split="config.arm64_v8a" android:versionCode="11"/>"#,
+                ),
+                ("lib/arm64-v8a/libgame.so", b"ELF-ARM64-V1"),
+                ("META-INF/CERT.RSA", cert),
+            ]),
+        )
+        .unwrap();
+        crate::sign::sign(&split_v1, false);
         let upd_same = pm
             .update_app(&mut db, &layout, "default", &[base_v2.as_path(), split_v1.as_path()])
             .unwrap();
@@ -196,6 +264,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&split_v2, false);
         let base_v3 = tmp.path().join("base_v3.apk");
         fs::write(
             &base_v3,
@@ -208,6 +277,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_v3, false);
         let upd_changed = pm
             .update_app(&mut db, &layout, "default", &[base_v3.as_path(), split_v2.as_path()])
             .unwrap();
@@ -234,6 +304,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&tampered, true);
         let sig_err = pm
             .update_app(&mut db, &layout, "default", &[tampered.as_path()])
             .unwrap_err();
@@ -294,11 +365,12 @@ mod tests {
         fs::write(
             &local_apk,
             build_stored_zip(&[(
-                "anr-manifest.json",
-                br#"{"package_name":"com.anr.local","version_name":"1.0","version_code":5}"#,
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.local" android:versionName="1.0" android:versionCode="5"/>"#,
             )]),
         )
         .unwrap();
+        crate::sign::sign(&local_apk, false);
 
         let sync_report = sync_pms_library(&db, &layout, "default", None).unwrap();
         assert_eq!(sync_report.source, PmsSyncSource::LocalApkFallback);
@@ -401,14 +473,14 @@ mod tests {
         let long_str = "a".repeat(200);
         let axml = build_minimal_axml(&long_str, 42);
         let apk_bytes = build_stored_zip(&[("AndroidManifest.xml", &axml)]);
-        let parsed = parse_apk_bytes(&apk_bytes).unwrap();
+        let parsed = apk::parse_metadata(&apk_bytes,String::new()).unwrap();
         assert_eq!(parsed.package_name, "com.anr.axml");
         assert_eq!(parsed.version_code, 42);
 
         // PM-07: my_package="evil" before package="com.good"
         let xml = br#"<manifest my_package="com.evil" package="com.good" android:versionCode="7"/>"#;
         let apk_xml = build_stored_zip(&[("AndroidManifest.xml", xml)]);
-        let parsed_xml = parse_apk_bytes(&apk_xml).unwrap();
+        let parsed_xml = apk::parse_metadata(&apk_xml,String::new()).unwrap();
         assert_eq!(parsed_xml.package_name, "com.good");
         assert_eq!(parsed_xml.version_code, 7);
     }
@@ -443,9 +515,7 @@ mod tests {
             ("AndroidManifest.xml", br#"<manifest package="com.anr.spoof" android:versionCode="1"/>"#),
             ("assets/payload.bin", b"prefix-data-APK Sig Block 42-suffix"),
         ]);
-        let sig = extract_apk_signature(&spoofed).unwrap();
-        assert_ne!(sig.source, "APK_SIG_BLOCK_V2");
-        assert!(!sig.verified);
+        assert!(matches!(extract_apk_signature(&spoofed), Err(PackageError::PolicyViolation(_))));
     }
 
     #[test]
@@ -459,6 +529,7 @@ mod tests {
             ("META-INF/CERT.RSA", cert),
         ]);
         fs::write(&base_v1, &original_bytes).unwrap();
+        crate::sign::sign(&base_v1, false); let original_bytes = fs::read(&base_v1).unwrap();
         let inst = pm.install_app(&db, &layout, "default", &[base_v1.as_path()]).unwrap();
 
         let base_v2 = tmp.path().join("base_v2.apk");
@@ -470,6 +541,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_v2, false);
         let missing_split = tmp.path().join("does_not_exist.apk");
         let err = pm
             .update_app(&mut db, &layout, "default", &[base_v2.as_path(), missing_split.as_path()])
@@ -493,6 +565,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_apk, false);
 
         let r1 = sync_pms_library(&db, &layout, "default", None).unwrap();
         assert_eq!(r1.added, vec!["com.anr.sync".to_string()]);
@@ -506,9 +579,13 @@ mod tests {
             ]),
         )
         .unwrap();
+        crate::sign::sign(&base_apk, true);
 
         let err = sync_pms_library(&db, &layout, "default", None).unwrap_err();
         assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
         let _ = pm;
     }
 }
+
+#[cfg(test)]
+#[path="../../../tests/common/sign.rs"] mod sign;

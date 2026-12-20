@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui, "Local ZIP Module Installer", "F-52 · Safely validate ZIP paths, stage module.prop/system/, and execute sandboxed customize.sh.");
+    theme::heading(ui,"Install module","Choose a trusted ZIP. Installation scripts require Linux namespace isolation.");
 
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -27,7 +27,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             }
         });
         ui.add_space(theme::XS);
-        if theme::primary_button(ui, "Validate & Install Module ZIP").clicked() {
+        if theme::primary_button(ui, "Validate and install").clicked() {
             let path = PathBuf::from(state.module_zip_input.trim());
             if let Err(e) = state.install_module_zip(&path) {
                 state.module_install_log = format!("[error] {e}\n");
@@ -40,13 +40,13 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
     theme::card(ui, |ui| {
         ui.label(
-            egui::RichText::new("Sandboxed customize.sh Output")
+            egui::RichText::new("Installation log")
                 .strong()
                 .color(TEXT_PRIMARY),
         );
         ui.add_space(theme::XS);
         let mut log_view = if state.module_install_log.is_empty() {
-            "No module installation run yet.".to_string()
+            "No installation activity yet.".to_string()
         } else {
             state.module_install_log.clone()
         };

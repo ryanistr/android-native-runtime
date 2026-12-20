@@ -12,9 +12,6 @@ use graphics_bridge::{
 use input_bridge::{FpsLimiter, InputBridgeError};
 use module_engine::customize::CustomizeConfig;
 use module_engine::error::ModuleError;
-use module_engine::hooks::{
-    merge_system_props, run_post_fs_data_hooks, run_service_hooks, BootHookGuard,
-};
 use module_engine::module_prop::ModuleStructure;
 use module_engine::recovery::RecoveryManager;
 use module_engine::registry::{ModuleRecord, ModuleRegistry};
@@ -27,7 +24,7 @@ use root_manager::diagnostics::{DiagnosticsEngine, DiagnosticsReport};
 use root_manager::error::RootManagerError;
 use root_manager::policy_store::{RootDecision, RootPolicyRecord, RootPolicyStore};
 use root_manager::prompt::{PromptBroker, PromptRequest};
-use runtime_core::lifecycle::{CoreService, DaemonConfig, DaemonState, SharedRuntimeDaemon};
+use runtime_core::lifecycle::{DaemonConfig, SharedRuntimeDaemon};
 use runtime_core::proto::host_socket_path;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -202,31 +199,18 @@ impl NavTab {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Apps => "Apps & Games",
-            Self::Runtime => "Runtime & Perf",
-            Self::Root => "Root Management",
-            Self::Modules => "Modules & Config",
-            Self::Installer => "Module Installer",
-            Self::Permissions => "Root Permissions",
-            Self::Profiles => "Runtime Profiles",
-            Self::Diagnostics => "Logs & Diagnostics",
-            Self::Recovery => "Recovery & Safe Mode",
+            Self::Apps => "Library",
+            Self::Runtime => "Performance",
+            Self::Root => "Root access",
+            Self::Modules => "Modules",
+            Self::Installer => "Install module",
+            Self::Permissions => "Permissions",
+            Self::Profiles => "Profiles",
+            Self::Diagnostics => "Diagnostics",
+            Self::Recovery => "Recovery",
         }
     }
 
-    pub const fn feature_tag(self) -> &'static str {
-        match self {
-            Self::Apps => "F-48",
-            Self::Runtime => "F-49",
-            Self::Root => "F-50",
-            Self::Modules => "F-51",
-            Self::Installer => "F-52",
-            Self::Permissions => "F-53",
-            Self::Profiles => "F-54",
-            Self::Diagnostics => "F-55",
-            Self::Recovery => "F-56",
-        }
-    }
 }
 
 /// Resolve `StorageLayout` matching `crates/anr-cli/src/context.rs` (`ANR_DATA_DIR` -> `XDG_DATA_HOME`).
@@ -278,6 +262,7 @@ pub struct LauncherState {
     pub hook_status_summary: String,
 
     // View input buffers
+    pub confirm_remove: Option<String>,
     pub app_apk_input: String,
     pub app_splits_input: String,
     pub module_zip_input: String,
@@ -363,6 +348,7 @@ impl LauncherState {
             diag_report: None,
             rootsvc_reachable: false,
             hook_status_summary: "idle (not started)".to_string(),
+            confirm_remove: None,
             app_apk_input: String::new(),
             app_splits_input: String::new(),
             module_zip_input: String::new(),
@@ -382,14 +368,6 @@ impl LauncherState {
             prompt_remember: true,
         };
         state.refresh_all()?;
-        if state.rootsvc_reachable && !state.root_cfg.safe_mode {
-            if state.daemon.start_initializing().is_ok() {
-                for svc in CoreService::ALL {
-                    state.daemon.mark_service_ready(svc);
-                }
-                let _ = state.daemon.finish_initializing();
-            }
-        }
         Ok(state)
     }
 
@@ -404,7 +382,7 @@ impl LauncherState {
     pub fn refresh_all(&mut self) -> Result<(), LauncherError> {
         let profile_id = self.root_cfg.active_profile.clone();
 
-        self.apps = PackageManager::new().list_apps(&self.db, &self.layout, None)?;
+        self.apps = PackageManager::new().list_apps(&self.db, &self.layout, Some(&profile_id))?;
         {
             let pm = ProfileManager::new(&mut self.db, &self.layout);
             self.profiles = pm.list_profiles()?;
@@ -468,121 +446,6 @@ impl LauncherState {
         resolve_modules(&nodes).map_err(|e| e.to_string())
     }
 
-    // --- Runtime Lifecycle Actions (Top Bar & F-49/F-50/F-56) ---
-
-    pub fn start_runtime(&mut self) -> Result<(), LauncherError> {
-        let profile_id = self.root_cfg.active_profile.clone();
-
-        if matches!(
-            self.daemon.state(),
-            DaemonState::Ready | DaemonState::Active | DaemonState::Idle
-        ) {
-            self.set_status(false, "Runtime is already running");
-            return Ok(());
-        }
-
-        if let Err(reason) = self.module_resolution_order.clone() {
-            self.trigger_safe_mode(&reason)?;
-            return Err(LauncherError::Validation(format!(
-                "module resolution failed, Safe Mode triggered: {reason}"
-            )));
-        }
-
-        let ordered_ids = self.module_resolution_order.clone().unwrap_or_default();
-        let mut guard = BootHookGuard::new();
-        let cfg = CustomizeConfig::default();
-
-        if !self.root_cfg.safe_mode {
-            if let Err(e) = merge_system_props(&self.layout, &profile_id, &ordered_ids, &mut guard, false)
-            {
-                let msg = format!("system.prop merge failed: {e}");
-                self.trigger_safe_mode(&msg)?;
-                return Err(LauncherError::Validation(msg));
-            }
-            match run_post_fs_data_hooks(&self.layout, &profile_id, &ordered_ids, &mut guard, false, &cfg) {
-                Ok(outs) => {
-                    for (mid, out) in outs {
-                        if out.status_code != 0 {
-                            let msg = format!("post-fs-data.sh for '{mid}' exited {}", out.status_code);
-                            self.trigger_safe_mode(&msg)?;
-                            return Err(LauncherError::Validation(msg));
-                        }
-                    }
-                }
-                Err(e) => {
-                    let msg = format!("post-fs-data.sh failed: {e}");
-                    self.trigger_safe_mode(&msg)?;
-                    return Err(LauncherError::Validation(msg));
-                }
-            }
-            match run_service_hooks(&self.layout, &profile_id, &ordered_ids, &mut guard, false, &cfg) {
-                Ok(outs) => {
-                    for (mid, out) in outs {
-                        if out.status_code != 0 {
-                            let msg = format!("service.sh for '{mid}' exited {}", out.status_code);
-                            self.trigger_safe_mode(&msg)?;
-                            return Err(LauncherError::Validation(msg));
-                        }
-                    }
-                }
-                Err(e) => {
-                    let msg = format!("service.sh failed: {e}");
-                    self.trigger_safe_mode(&msg)?;
-                    return Err(LauncherError::Validation(msg));
-                }
-            }
-            self.hook_status_summary = format!("completed ({} module(s))", ordered_ids.len());
-        } else {
-            self.hook_status_summary = "bypassed (Safe Mode)".to_string();
-        }
-
-        self.daemon = SharedRuntimeDaemon::new(DaemonConfig {
-            profile_id: profile_id.clone(),
-            ..Default::default()
-        });
-        self.daemon.start_initializing()?;
-        for svc in CoreService::ALL {
-            self.daemon.mark_service_ready(svc);
-        }
-        self.daemon.finish_initializing()?;
-
-        self.root_cfg.pending_restart = false;
-        self.root_cfg.safe_mode = false;
-        self.root_cfg.save(&self.root_cfg_path)?;
-        self.refresh_all()?;
-        self.set_status(false, format!("Runtime ready for profile '{profile_id}'"));
-        Ok(())
-    }
-
-    pub fn stop_runtime(&mut self) -> Result<(), LauncherError> {
-        match self.daemon.state() {
-            DaemonState::Stopped => {
-                self.set_status(false, "Runtime is already stopped");
-                return Ok(());
-            }
-            DaemonState::Initializing => {
-                self.daemon = SharedRuntimeDaemon::new(DaemonConfig {
-                    profile_id: self.root_cfg.active_profile.clone(),
-                    ..Default::default()
-                });
-            }
-            _ => {
-                self.daemon.begin_stopping()?;
-                self.daemon.finish_stopping()?;
-            }
-        }
-        self.hook_status_summary = "stopped".to_string();
-        self.set_status(false, "Runtime stopped cleanly");
-        Ok(())
-    }
-
-    pub fn restart_runtime(&mut self) -> Result<(), LauncherError> {
-        if !matches!(self.daemon.state(), DaemonState::Stopped) {
-            self.stop_runtime()?;
-        }
-        self.start_runtime()
-    }
-
     pub fn trigger_safe_mode(&mut self, reason: &str) -> Result<(), LauncherError> {
         let profile_id = self.root_cfg.active_profile.clone();
         let active_modules: Vec<String> = self
@@ -617,7 +480,7 @@ impl LauncherState {
         self.set_status(
             false,
             format!(
-                "Installed '{}' v{} ({})",
+                "Imported '{}' v{} ({})",
                 res.record.package_name, res.record.version_name, res.record.abi
             ),
         );
@@ -647,7 +510,7 @@ impl LauncherState {
     }
 
     pub fn remove_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
-        PackageManager::new().uninstall_app(&self.db, &self.layout, pkg)?;
+        PackageManager::new().uninstall_app(&self.db, &self.layout, self.active_profile_id(), pkg)?;
         self.refresh_all()?;
         self.set_status(false, format!("Removed package '{pkg}'"));
         Ok(())
@@ -671,7 +534,7 @@ impl LauncherState {
         self.set_status(
             false,
             format!(
-                "PMS sync complete: +{} added, {} updated, {} total",
+                "Local scan complete · +{} added, {} updated, {} total",
                 report.added.len(),
                 report.updated.len(),
                 report.synced_count

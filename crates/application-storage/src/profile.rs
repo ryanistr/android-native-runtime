@@ -58,6 +58,8 @@ pub enum ProfileError {
     NotFound(String),
     #[error("cannot delete default profile")]
     CannotDeleteDefault,
+    #[error("remove applications before deleting this profile")]
+    HasApplications,
 }
 
 pub struct ProfileManager<'a> {
@@ -258,6 +260,7 @@ impl<'a> ProfileManager<'a> {
             .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
 
         let tx = self.db.conn_mut().transaction()?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM applications WHERE profile_id=?1)",params![id], |r|r.get::<_,bool>(0))? {return Err(ProfileError::HasApplications);}
         tx.execute("DELETE FROM modules WHERE profile_id = ?1", params![id])?;
         tx.execute("DELETE FROM root_policies WHERE profile_id = ?1", params![id])?;
         tx.execute("DELETE FROM audit_logs WHERE profile_id = ?1", params![id])?;

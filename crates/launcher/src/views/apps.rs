@@ -4,23 +4,19 @@ use eframe::egui;
 use std::path::PathBuf;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(
-        ui,
-        "Installed Games & Apps",
-        "F-48 · Launch apps, install/update APKs & splits, sync PMS, and create desktop shortcuts.",
-    );
+    theme::heading(ui,"Library","Manage signed APKs for this profile. Launch requires the same files on Android.");
 
-    // Install / Update APK Card
+    // Install / Update existing Card
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.set_min_height(theme::BUTTON);
             ui.label(
-                egui::RichText::new("Install or Update APK")
+                egui::RichText::new("Import package")
                     .font(theme::medium(theme::HEADLINE))
                     .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::secondary_button(ui, "Sync PMS Library").clicked() {
+                if theme::secondary_button(ui, "Rescan files").clicked() {
                     if let Err(e) = state.sync_pms() {
                         state.set_status(true, e.to_string());
                     }
@@ -32,15 +28,15 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             for (col, label, value, hint) in [
                 (
                     0,
-                    "Base APK:",
+                    "Base APK",
                     &mut state.app_apk_input,
                     "/path/to/base.apk",
                 ),
                 (
                     1,
-                    "Split APKs:",
+                    "Split APKs",
                     &mut state.app_splits_input,
-                    "optional comma-separated split APKs",
+                    "Optional, separated by commas",
                 ),
             ] {
                 let ui = &mut cols[col];
@@ -55,16 +51,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         ui.add_space(theme::SM);
         ui.horizontal(|ui| {
             let paths = parse_apk_inputs(&state.app_apk_input, &state.app_splits_input);
-            if theme::primary_button(ui, "Install APK").clicked() {
+            ui.add_enabled_ui(!state.app_apk_input.trim().is_empty(),|ui|{
+            if theme::primary_button(ui, "Import APK").clicked() {
                 if let Err(e) = state.install_app(&paths) {
                     state.set_status(true, e.to_string());
                 }
             }
-            if theme::secondary_button(ui, "Update APK").clicked() {
+            if theme::secondary_button(ui, "Update existing").clicked() {
                 if let Err(e) = state.update_app(&paths) {
                     state.set_status(true, e.to_string());
                 }
             }
+            });
         });
     });
 
@@ -73,7 +71,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     // Installed Apps List
     theme::card(ui, |ui| {
         ui.label(
-            egui::RichText::new(format!("Library ({} installed)", state.apps.len()))
+            egui::RichText::new(format!("Applications  ·  {}", state.apps.len()))
                 .font(theme::medium(theme::HEADLINE))
                 .color(TEXT_PRIMARY),
         );
@@ -84,7 +82,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 crate::icons::package(ui);
                 ui.label(
                     egui::RichText::new(
-                        "No applications installed yet. Install an APK above or run PMS sync.",
+                        "Your library is empty. Import a signed APK to get started.",
                     )
                     .color(TEXT_MUTED),
                 );
@@ -113,12 +111,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::danger_button(ui, "Uninstall").clicked() {
-                        if let Err(e) = state.remove_app(&app.package_name) {
-                            state.set_status(true, e.to_string());
-                        }
+                    if theme::danger_button(ui, "Remove").clicked() {
+                        state.confirm_remove=Some(app.package_name.clone());
                     }
-                    if theme::secondary_button(ui, ".desktop Shortcut").clicked() {
+                    if theme::secondary_button(ui, "Shortcut").clicked() {
                         if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
                             state.set_status(true, e.to_string());
                         }
@@ -132,6 +128,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             });
         }
     });
+    if let Some(package)=state.confirm_remove.clone(){
+        egui::Window::new("Remove application?").collapsible(false).resizable(false).show(ui.ctx(),|ui|{
+            ui.label(format!("Delete {package} and its local saves?"));
+            ui.horizontal(|ui|{
+                if theme::secondary_button(ui,"Cancel").clicked(){state.confirm_remove=None;}
+                if theme::danger_button(ui,"Delete files").clicked(){
+                    state.confirm_remove=None;
+                    if let Err(e)=state.remove_app(&package){state.set_status(true,e.to_string());}
+                }
+            });
+        });
+    }
 }
 
 fn parse_apk_inputs(base: &str, splits: &str) -> Vec<PathBuf> {

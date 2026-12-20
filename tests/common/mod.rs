@@ -137,6 +137,8 @@ pub fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     build_zip_with_modes(&with_modes)
 }
 
+mod sign;
 pub fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
     fs::write(path, build_zip(entries)).unwrap();
+    if path.extension().is_some_and(|e| e=="apk") { sign::sign(path,path.to_string_lossy().contains("tampered")); }
 }

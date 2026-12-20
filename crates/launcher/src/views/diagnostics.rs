@@ -1,22 +1,22 @@
 use crate::state::LauncherState;
 use crate::theme::{
-    self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+    self, DANGER,  SUCCESS,  TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui, "Logs & Diagnostics", "F-55 · Audit logs, boot/hook status, GPU diagnostics, GMS & Play Integrity (zero spoofing).");
+    theme::heading(ui,"Diagnostics","Inspect the host, review policy decisions and check for pending changes.");
 
     // Boot / Hook & GPU Diagnostics
     ui.columns(2, |cols| {
         theme::card(&mut cols[0], |ui| {
             ui.label(
-                egui::RichText::new("Boot & Hook Status")
+                egui::RichText::new("Local policy service")
                     .strong()
                     .color(TEXT_PRIMARY),
             );
             ui.add_space(theme::XS);
-            ui.label(format!("Daemon State: {:?}", state.daemon.state()));
+            ui.label(if state.rootsvc_reachable {"Socket reachable"} else {"Socket offline"});
             ui.label(format!("Hooks: {}", state.hook_status_summary));
             ui.label(format!("Safe Mode: {}", state.root_cfg.safe_mode));
             ui.label(format!(
@@ -27,7 +27,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
         theme::card(&mut cols[1], |ui| {
             ui.label(
-                egui::RichText::new("GPU & Display (graphics-bridge)")
+                egui::RichText::new("Host graphics")
                     .strong()
                     .color(TEXT_PRIMARY),
             );
@@ -55,54 +55,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
     ui.add_space(theme::LG);
 
-    // GMS & Play Integrity Diagnostics (Zero Spoofing)
-    if let Some(rep) = &state.diag_report {
-        theme::card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("Play Integrity, TEE/StrongBox & GMS Diagnostics")
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                theme::status_badge(ui, "POLICY GATE: ZERO SPOOFING", SUCCESS, SUCCESS_SOFT);
-            });
-            ui.add_space(theme::XS);
-            ui.horizontal_wrapped(|ui| {
-                badge_bool(ui, "MEETS_BASIC", rep.integrity.meets_basic_integrity);
-                badge_bool(ui, "MEETS_DEVICE", rep.integrity.meets_device_integrity);
-                badge_bool(ui, "MEETS_STRONG", rep.integrity.meets_strong_integrity);
-                badge_bool(ui, "TEE", rep.integrity.tee_available);
-                badge_bool(ui, "StrongBox", rep.integrity.strongbox_available);
-            });
-            ui.add_space(theme::XS);
-            ui.label(
-                egui::RichText::new(format!(
-                    "GMS: Play Services={} · Play Store={} · GSF={} · WebView={} · Auth={}",
-                    rep.gms.play_services_present,
-                    rep.gms.play_store_present,
-                    rep.gms.gsf_present,
-                    rep.gms.webview_present,
-                    rep.gms.auth_state
-                ))
-                .size(theme::SMALL)
-                .color(TEXT_MUTED),
-            );
-            if !rep.anti_cheat_blockers.is_empty() {
-                ui.add_space(theme::XS);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Anti-cheat / attestation blockers: {}",
-                        rep.anti_cheat_blockers.join("; ")
-                    ))
-                    .size(theme::SMALL)
-                    .color(WARNING),
-                );
-            }
-        });
-    }
-
+    theme::card(ui,|ui|{
+        ui.label(egui::RichText::new("Android services").font(theme::medium(theme::BODY)));
+        ui.label(egui::RichText::new("Play Integrity and certification are unknown. Sign-in and WebView have not been tested.").color(TEXT_MUTED));
+    });
     ui.add_space(theme::LG);
-
     // Searchable Audit Logs
     theme::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -170,12 +127,4 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             }
         }
     });
-}
-
-fn badge_bool(ui: &mut egui::Ui, label: &str, ok: bool) {
-    if ok {
-        theme::status_badge(ui, &format!("{label}: YES"), SUCCESS, SUCCESS_SOFT);
-    } else {
-        theme::status_badge(ui, &format!("{label}: NO"), DANGER, DANGER_SOFT);
-    }
 }

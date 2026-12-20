@@ -7,7 +7,7 @@ use eframe::egui;
 use root_manager::policy_store::RootDecision;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui, "Root Management", "F-50 · Clean-room per-profile Android root control, rootsvc status, and default prompt policy.");
+    theme::heading(ui,"Root access","Manage local policies. Guest superuser execution is unavailable.");
 
     let is_default_profile = state.active_profile_id() == "default";
 
@@ -19,16 +19,16 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .color(TEXT_PRIMARY),
             );
             if state.root_enabled {
-                theme::status_badge(ui, "ROOT ENABLED", WARNING, WARNING_SOFT);
+                theme::status_badge(ui, "Policy enabled", WARNING, WARNING_SOFT);
             } else {
-                theme::status_badge(ui, "UNROOTED", SUCCESS, SUCCESS_SOFT);
+                theme::status_badge(ui, "Unrooted", SUCCESS, SUCCESS_SOFT);
             }
         });
         ui.add_space(theme::XS);
 
         if is_default_profile {
             ui.label(
-                egui::RichText::new("Root is permanently disabled on the 'default' unrooted profile. Switch to 'rooted' or a custom profile to enable root.")
+                egui::RichText::new("The default profile stays unrooted. Use a development profile to change this policy.")
                     .color(TEXT_MUTED),
             );
         }
@@ -38,7 +38,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             if ui
                 .checkbox(
                     &mut desired,
-                    "Enable controlled Android root (anr-su / rootsvc) for this profile",
+                    "Allow root requests for this profile",
                 )
                 .changed()
             {
@@ -54,14 +54,14 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("rootsvc UDS Daemon:")
+                egui::RichText::new("Policy service")
                     .strong()
                     .color(TEXT_PRIMARY),
             );
             if state.rootsvc_reachable {
                 theme::status_badge(ui, "ONLINE", SUCCESS, SUCCESS_SOFT);
             } else {
-                theme::status_badge(ui, "OFFLINE (not listening)", DANGER, DANGER_SOFT);
+                theme::status_badge(ui, "Offline", DANGER, DANGER_SOFT);
             }
         });
 
@@ -83,13 +83,5 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             }
         });
 
-        if state.root_cfg.pending_restart {
-            ui.add_space(theme::SM);
-            if theme::primary_button(ui, "Restart Runtime to Apply Root Changes").clicked() {
-                if let Err(e) = state.restart_runtime() {
-                    state.set_status(true, e.to_string());
-                }
-            }
-        }
     });
 }

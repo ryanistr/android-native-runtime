@@ -64,6 +64,9 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .is_root_enabled(&profile_id)
         .unwrap_or(false);
 
+    if ctx.root_cfg.safe_mode {
+        return Err(CliError::BootFailure("Safe mode is active. Restore a known configuration before starting hooks.".into()));
+    }
     // Resolve enabled modules for this profile
     let registry = ModuleRegistry::new();
     let installed = registry.list_modules(&ctx.db, &profile_id)?;
@@ -188,6 +191,7 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     ctx.save_root_cfg()?;
 
     let payload = json!({
+        "scope": "host_policy_service",
         "running": true,
         "state": "running",
         "active_profile": profile_id,
@@ -199,7 +203,7 @@ fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
     print_output(
         json_mode,
         &payload,
-        &format!("Runtime started (profile: {profile_id}, socket: {})", sock_path.display()),
+        &format!("Host policy service started (profile: {profile_id}, socket: {})", sock_path.display()),
     );
     Ok(())
 }
@@ -280,6 +284,7 @@ fn cmd_stop(args: &[String], json_mode: bool) -> Result<(), CliError> {
     }
 
     let payload = json!({
+        "scope": "host_policy_service",
         "running": false,
         "state": "stopped",
         "stopped_pid": stopped_pid,
@@ -315,6 +320,7 @@ fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
 
     let sandbox = SandboxConfig::default();
     let payload = json!({
+        "scope": "host_policy_service",
         "running": running,
         "state": state,
         "active_profile": profile_id,
@@ -334,7 +340,7 @@ fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
         json_mode,
         &payload,
         &format!(
-            "state={state} running={running} profile={profile_id} root_enabled={root_enabled} pending_restart={} safe_mode={}",
+            "host_policy_service state={state} running={running} profile={profile_id} root_enabled={root_enabled} pending_restart={} safe_mode={}",
             ctx.root_cfg.pending_restart, ctx.root_cfg.safe_mode
         ),
     );

@@ -5,7 +5,7 @@ use crate::error::CliError;
 use package_manager::PackageManager;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use translation_cache::TranslationCacheStore;
+
 
 pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -68,14 +68,14 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
 fn cmd_update(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let usage = "anr app update <apk> [--split <apk>]... [--incremental-cache]";
     let mut paths = Vec::new();
-    let mut incremental_cache = false;
+
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--split" {
             let val = require_flag_value(args, &mut i, "--split")?;
             paths.push(PathBuf::from(val));
         } else if args[i] == "--incremental-cache" {
-            incremental_cache = true;
+            // Incremental invalidation is now the default.
         } else if args[i].starts_with("--") {
             return Err(CliError::Validation(format!(
                 "unknown flag '{}' in {usage}",
@@ -94,12 +94,7 @@ fn cmd_update(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let profile_id = ctx.active_profile_id().to_string();
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
 
-    let mut res = PackageManager::new().update_app(&mut ctx.db, &ctx.layout, &profile_id, &refs)?;
-    if !incremental_cache && !res.cache_invalidated {
-        TranslationCacheStore::new(&ctx.db, &ctx.layout)
-            .invalidate_package(&res.record.package_name)?;
-        res.cache_invalidated = true;
-    }
+    let res = PackageManager::new().update_app(&mut ctx.db, &ctx.layout, &profile_id, &refs)?;
     print_output(
         json_mode,
         &res,
@@ -148,7 +143,7 @@ fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
         )));
     }
     let ctx = CliContext::open()?;
-    let apps = PackageManager::new().list_apps(&ctx.db, &ctx.layout, None)?;
+    let apps = PackageManager::new().list_apps(&ctx.db, &ctx.layout, Some(ctx.active_profile_id()))?;
     let payload = json!({
         "apps": apps,
     });
@@ -171,7 +166,7 @@ fn cmd_remove(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr app remove <pkg>".to_string()))?;
     let ctx = CliContext::open()?;
-    let removed = PackageManager::new().uninstall_app(&ctx.db, &ctx.layout, pkg)?;
+    let removed = PackageManager::new().uninstall_app(&ctx.db, &ctx.layout, ctx.active_profile_id(), pkg)?;
     let payload = json!({
         "removed": removed,
         "package_name": pkg,

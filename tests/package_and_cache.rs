@@ -88,6 +88,17 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
             ("META-INF/CERT.RSA", cert),
         ],
     );
+    write_zip(
+        &split_v1,
+        &[
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.hsr" split="config.arm64_v8a" android:versionCode="101"/>"#,
+            ),
+            ("lib/arm64-v8a/libunity.so", b"UNITY-ARM64-V1"),
+            ("META-INF/CERT.RSA", cert),
+        ],
+    );
     let (code, upd_same, _) = h.run_anr_json(&[
         "app",
         "update",
@@ -97,7 +108,7 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
     ]);
     assert_eq!(code, 0);
     assert_eq!(upd_same["native_libs_changed"], false);
-    assert_eq!(upd_same["cache_invalidated"], true);
+    assert_eq!(upd_same["cache_invalidated"], false);
 
     // 4. Update with changed native libs -> cache invalidated
     let base_v3 = h.work_path("game_base_v3.apk");
@@ -154,6 +165,14 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
     let (code, _, _) = h.run_anr_json(&["app", "update", tampered.to_str().unwrap()]);
     assert_eq!(code, 3);
 
+    // A foreign profile cannot list or delete the package or its saves.
+    let save = stored_base.parent().unwrap().parent().unwrap().join("data/save");
+    fs::write(&save,b"keep").unwrap();
+    assert_eq!(h.run_anr_json(&["profile","switch","rooted"]).0,0);
+    assert_eq!(h.run_anr_json(&["app","list"]).1["apps"],serde_json::json!([]));
+    assert_eq!(h.run_anr_json(&["app","remove","com.anr.hsr"]).0,3);
+    assert_eq!(fs::read(&save).unwrap(),b"keep");
+    assert_eq!(h.run_anr_json(&["profile","switch","default"]).0,0);
     // 6. List and remove
     let (code, list_val, _) = h.run_anr_json(&["app", "list"]);
     assert_eq!(code, 0);
@@ -212,6 +231,17 @@ fn adv_pm_01_incremental_cache_update() {
                 "AndroidManifest.xml",
                 br#"<manifest package="com.anr.advpm01" android:versionCode="2" android:versionName="1.0.1"/>"#,
             ),
+            ("META-INF/CERT.RSA", cert),
+        ],
+    );
+    write_zip(
+        &split_v1,
+        &[
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.advpm01" split="config.arm64_v8a" android:versionCode="2"/>"#,
+            ),
+            ("lib/arm64-v8a/libgame.so", b"ELF-GAME-V1"),
             ("META-INF/CERT.RSA", cert),
         ],
     );
@@ -360,6 +390,13 @@ fn launch_requires_confirmation_from_selected_guest() {
     fs::write(root.join("profiles/default/adb-serial"), "test-guest\n").unwrap();
     let adb = h.work_path("adb");
     fs::write(&adb, r#"#!/bin/sh
+[ "$1 $2 $3" = "-s test-guest shell" ] || exit 2
+case "$4" in
+getprop) echo 1; exit 0;;
+service) echo "Service $6: found"; exit 0;;
+pm) echo package:/data/app/base.apk; exit 0;;
+sha256sum) if [ "$TEST_EXIT" = 9 ]; then echo bad; else sha256sum "$LOCAL_APK"; fi; exit 0;;
+esac
 [ "$*" = "-s test-guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
 echo 'Status: ok'
 echo 'Activity: org.example/.Main'
@@ -372,7 +409,8 @@ exit "$TEST_EXIT"
             .env_remove("ANR_DATA_DIR")
             .env("XDG_DATA_HOME", &h.data_home)
             .env("XDG_RUNTIME_DIR", &h.runtime_dir)
-            .env("PATH", format!("{}:/usr/bin:/bin", adb.parent().unwrap().display()))
+            .env("PATH", format!("{}:{}", adb.parent().unwrap().display(), std::env::var("PATH").unwrap()))
+            .env("LOCAL_APK",&apk)
             .env("TEST_EXIT", exit)
             .output()
             .unwrap()
@@ -382,6 +420,7 @@ exit "$TEST_EXIT"
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["launched"], true);
     assert_eq!(result["activity"], "org.example/.Main");
+    assert_eq!(launch("9").status.code(),Some(6));
     assert_eq!(launch("1").status.code(), Some(6));
     assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
     assert_eq!(launch("0").status.code(), Some(3));

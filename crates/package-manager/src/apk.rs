@@ -46,33 +46,6 @@ pub struct ParsedAppBundle {
     pub merged_native_libs: BTreeMap<String, NativeLibEntry>,
 }
 
-#[derive(Debug, Deserialize)]
-struct AnrManifestJson {
-    package_name: Option<String>,
-    package: Option<String>,
-    version_name: Option<String>,
-    version_code: Option<i64>,
-    abi: Option<String>,
-    abis: Option<Vec<String>>,
-    split_name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct XapkInfoJson {
-    package_name: Option<String>,
-    version_name: Option<String>,
-    #[serde(default)]
-    version_code: Option<serde_json::Value>,
-    #[serde(default)]
-    split_apks: Vec<XapkSplitEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct XapkSplitEntry {
-    file: String,
-    id: Option<String>,
-}
-
 /// Parses a single APK file from disk.
 pub fn parse_apk_file(path: &Path) -> Result<ParsedApk, PackageError> {
     let bytes = fs::read(path)?;
@@ -84,6 +57,11 @@ pub fn parse_apk_bytes(apk_bytes: &[u8]) -> Result<ParsedApk, PackageError> {
     let limits = ZipLimits::default();
     let _entries = validate_zip_bytes(apk_bytes, &limits)?;
     let sig_info = extract_apk_signature(apk_bytes)?;
+    parse_metadata(apk_bytes,sig_info.sig_sha256)
+}
+
+pub(crate) fn parse_metadata(apk_bytes:&[u8],sig_sha256:String)->Result<ParsedApk,PackageError>{
+    let limits = ZipLimits::default();
 
     let tmp = TempDir::new()?;
     extract_zip_bytes_safe(apk_bytes, tmp.path(), &limits)?;
@@ -118,7 +96,7 @@ pub fn parse_apk_bytes(apk_bytes: &[u8]) -> Result<ParsedApk, PackageError> {
         abis,
         primary_abi,
         native_libs,
-        sig_sha256: sig_info.sig_sha256,
+        sig_sha256,
         is_split,
         split_name,
     })
@@ -165,7 +143,7 @@ pub fn parse_app_bundle(apk_paths: &[&Path]) -> Result<ParsedAppBundle, PackageE
         splits.push(split);
     }
 
-    Ok(assemble_bundle(base, splits))
+    assemble_bundle(base, splits)
 }
 
 fn parse_xapk_or_apks_archive(archive_path: &Path) -> Result<ParsedAppBundle, PackageError> {
@@ -175,13 +153,6 @@ fn parse_xapk_or_apks_archive(archive_path: &Path) -> Result<ParsedAppBundle, Pa
 
     let tmp = TempDir::new()?;
     extract_zip_bytes_safe(&bytes, tmp.path(), &limits)?;
-
-    let info_json = if tmp.path().join("info.json").is_file() {
-        let raw = fs::read_to_string(tmp.path().join("info.json"))?;
-        Some(serde_json::from_str::<XapkInfoJson>(&raw)?)
-    } else {
-        None
-    };
 
     let mut nested_apks = Vec::new();
     collect_nested_apks(tmp.path(), &mut nested_apks)?;
@@ -194,49 +165,10 @@ fn parse_xapk_or_apks_archive(archive_path: &Path) -> Result<ParsedAppBundle, Pa
         )));
     }
 
-    // Put base.apk first if present
-    if let Some(pos) = nested_apks.iter().position(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.eq_ignore_ascii_case("base.apk"))
-            .unwrap_or(false)
-    }) {
-        nested_apks.swap(0, pos);
-    }
-
-    let mut parsed = Vec::with_capacity(nested_apks.len());
-    for apk_path in &nested_apks {
-        let mut p = parse_apk_file(apk_path)?;
-        if let Some(ref info) = info_json {
-            if let Some(ref pkg) = info.package_name {
-                if p.package_name.is_empty() {
-                    p.package_name = pkg.clone();
-                }
-            }
-            if let Some(ref vname) = info.version_name {
-                if p.version_name == "0.0.0" {
-                    p.version_name = vname.clone();
-                }
-            }
-            if let Some(ref vc) = info.version_code {
-                if p.version_code == 1 {
-                    if let Some(n) = vc.as_i64().or_else(|| vc.as_str().and_then(|s| s.parse().ok())) {
-                        p.version_code = n;
-                    }
-                }
-            }
-            if let Some(fname) = apk_path.file_name().and_then(|n| n.to_str()) {
-                if let Some(entry) = info.split_apks.iter().find(|s| s.file == fname) {
-                    if entry.id.as_deref() != Some("base") && p.split_name.is_none() {
-                        p.split_name = entry.id.clone();
-                        p.is_split = true;
-                    }
-                }
-            }
-        }
-        parsed.push(p);
-    }
-
+    // The outer container is unsigned. Only the signed Android manifests
+    // may identify the base, package version and split names.
+    let mut parsed = nested_apks.iter().map(|path|parse_apk_file(path)).collect::<Result<Vec<_>,_>>()?;
+    parsed.sort_by_key(|apk|apk.is_split);
     let base = parsed.remove(0);
     for split in &parsed {
         if split.package_name != base.package_name {
@@ -248,10 +180,19 @@ fn parse_xapk_or_apks_archive(archive_path: &Path) -> Result<ParsedAppBundle, Pa
         verify_matching_signature(&base.sig_sha256, &split.sig_sha256, "nested split APK")?;
     }
 
-    Ok(assemble_bundle(base, parsed))
+    assemble_bundle(base, parsed)
 }
 
-fn assemble_bundle(base: ParsedApk, splits: Vec<ParsedApk>) -> ParsedAppBundle {
+fn assemble_bundle(base: ParsedApk, splits: Vec<ParsedApk>) -> Result<ParsedAppBundle, PackageError> {
+    if base.is_split {return Err(PackageError::Validation("expected a base APK".into()));}
+    let mut names=BTreeSet::new();
+    for split in &splits{
+        let name=split.split_name.as_deref().unwrap_or_default();
+        if name.is_empty() || !names.insert(name) || split.version_code!=base.version_code {
+            return Err(PackageError::Validation("expected distinct named splits with matching version codes".into()));
+        }
+    }
+
     let mut abi_set = BTreeSet::new();
     let mut merged_native_libs = BTreeMap::new();
 
@@ -274,13 +215,13 @@ fn assemble_bundle(base: ParsedApk, splits: Vec<ParsedApk>) -> ParsedAppBundle {
     let merged_abis: Vec<String> = abi_set.into_iter().collect();
     let primary_abi = choose_primary_abi(&merged_abis);
 
-    ParsedAppBundle {
+    Ok(ParsedAppBundle {
         base,
         splits,
         merged_abis,
         primary_abi,
         merged_native_libs,
-    }
+    })
 }
 
 fn collect_nested_apks(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), PackageError> {
@@ -342,48 +283,13 @@ fn choose_primary_abi(abis: &[String]) -> String {
     } else if let Some(first) = abis.first() {
         first.clone()
     } else {
-        "arm64-v8a".to_string()
+        "unknown".to_string()
     }
 }
 
 fn extract_manifest_metadata(
     root: &Path,
 ) -> Result<(String, String, i64, Vec<String>, Option<String>), PackageError> {
-    // 1. Prefer anr-manifest.json if present
-    let anr_manifest = root.join("anr-manifest.json");
-    if anr_manifest.is_file() {
-        let raw = fs::read_to_string(&anr_manifest)?;
-        let parsed: AnrManifestJson = serde_json::from_str(&raw)?;
-        let pkg = parsed
-            .package_name
-            .or(parsed.package)
-            .ok_or_else(|| PackageError::Validation("anr-manifest.json missing package_name".into()))?;
-        let vname = parsed.version_name.unwrap_or_else(|| "1.0.0".to_string());
-        let vcode = parsed.version_code.unwrap_or(1);
-        let mut abis = parsed.abis.unwrap_or_default();
-        if let Some(a) = parsed.abi {
-            abis.push(a);
-        }
-        return Ok((pkg, vname, vcode, abis, parsed.split_name));
-    }
-
-    // 2. Try XAPK info.json
-    let info_json = root.join("info.json");
-    if info_json.is_file() {
-        let raw = fs::read_to_string(&info_json)?;
-        let parsed: XapkInfoJson = serde_json::from_str(&raw)?;
-        let pkg = parsed
-            .package_name
-            .ok_or_else(|| PackageError::Validation("info.json missing package_name".into()))?;
-        let vname = parsed.version_name.unwrap_or_else(|| "1.0.0".to_string());
-        let vcode = parsed
-            .version_code
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-            .unwrap_or(1);
-        return Ok((pkg, vname, vcode, Vec::new(), None));
-    }
-
-    // 3. Try AndroidManifest.xml (plain text XML or binary AXML)
     let xml_path = root.join("AndroidManifest.xml");
     if xml_path.is_file() {
         let bytes = fs::read(&xml_path)?;
@@ -391,7 +297,7 @@ fn extract_manifest_metadata(
     }
 
     Err(PackageError::Validation(
-        "APK missing AndroidManifest.xml, anr-manifest.json, and info.json".to_string(),
+        "APK missing AndroidManifest.xml".to_string(),
     ))
 }
 
