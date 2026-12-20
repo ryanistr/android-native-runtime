@@ -3,7 +3,6 @@ use crate::commands::print_output;
 use crate::context::{resolve_socket_path, CliContext};
 use crate::error::CliError;
 use anr_su::client::SuClient;
-use anr_su::exec::{execute_controlled, SuExecConfig};
 use root_manager::audit::AuditLogger;
 use root_manager::policy_store::{RootDecision, RootPolicyStore};
 use runtime_core::proto::SuAuthorizeRequest;
@@ -155,7 +154,7 @@ fn cmd_policy(args: &[String], json_mode: bool) -> Result<(), CliError> {
 fn cmd_exec(
     args: &[String],
     raw_after_dash_dash: &[String],
-    json_mode: bool,
+    _json_mode: bool,
 ) -> Result<(), CliError> {
     let ctx = CliContext::open()?;
     let mut package_name: Option<String> = None;
@@ -222,42 +221,7 @@ fn cmd_exec(
         )));
     }
 
-    let mut exec_cfg = SuExecConfig::new(&cmd_parts[0], cmd_parts[1..].to_vec());
-    if unsafe { libc::geteuid() } != 0 {
-        exec_cfg.sandbox.drop_caps.clear();
-    }
-    let output = execute_controlled(&exec_cfg)?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let code = output.status.code().unwrap_or(1);
-
-    if json_mode {
-        if code == 0 {
-            let payload = json!({
-                "allowed": true,
-                "profile_id": profile_id,
-                "package_name": pkg,
-                "exit_code": code,
-                "stdout": stdout,
-                "stderr": stderr,
-            });
-            print_output(true, &payload, "");
-        }
-    } else {
-        if !stdout.is_empty() {
-            print!("{stdout}");
-        }
-        if !stderr.is_empty() {
-            eprint!("{stderr}");
-        }
-    }
-
-    if code != 0 {
-        return Err(CliError::Validation(format!(
-            "controlled command exited with status {code}"
-        )));
-    }
-    Ok(())
+    Err(CliError::PolicyViolation("Android guest execution is unavailable. Host commands are disabled.".into()))
 }
 
 fn cmd_audit(args: &[String], json_mode: bool) -> Result<(), CliError> {

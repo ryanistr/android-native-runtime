@@ -65,6 +65,7 @@ impl<'a> RootPolicyStore<'a> {
     /// Returns whether root is enabled for `profile_id`.
     /// Returns [`RootManagerError::ProfileNotFound`] if the profile does not exist.
     pub fn is_root_enabled(&self, profile_id: &str) -> Result<bool, RootManagerError> {
+        if profile_id=="default" {return Ok(false);}
         validate_safe_segment(profile_id, "profile_id")?;
         let row: Option<(String, i64)> = self
             .db
@@ -89,6 +90,7 @@ impl<'a> RootPolicyStore<'a> {
         enabled: bool,
     ) -> Result<(), RootManagerError> {
         validate_safe_segment(profile_id, "profile_id")?;
+        if enabled && profile_id=="default" {return Err(RootManagerError::PolicyViolation("default profile must remain unrooted".into()));}
         let exists: Option<String> = self
             .db
             .conn()

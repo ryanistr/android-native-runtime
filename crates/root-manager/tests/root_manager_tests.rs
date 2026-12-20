@@ -61,8 +61,8 @@ fn test_default_profile_starts_unrooted_and_can_be_toggled() {
     {
         let db = svc.db().lock().unwrap();
         let store = RootPolicyStore::new(&db);
-        store.set_profile_root_enabled("default", true).unwrap();
-        assert!(store.is_root_enabled("default").unwrap());
+        assert!(store.set_profile_root_enabled("default", true).is_err());
+        assert!(!store.is_root_enabled("default").unwrap());
 
         let rec = store
             .set_policy("default", "com.example.tool", 10001, RootDecision::Allow)

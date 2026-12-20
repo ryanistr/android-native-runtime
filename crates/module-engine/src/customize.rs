@@ -20,7 +20,7 @@ impl Default for CustomizeConfig {
             api_level: 34,
             sandbox: SandboxConfig::default(),
             use_netns: true,
-            require_netns: false,
+            require_netns: true,
             timeout: Some(Duration::from_secs(30)),
         }
     }
@@ -92,22 +92,10 @@ pub fn run_sandboxed_module_script(
     }
     std::fs::create_dir_all(tmp_dir)?;
 
-    let netns_active = if config.use_netns {
-        if supports_netns_in_userns(&config.sandbox) {
-            true
-        } else if config.require_netns {
-            return Err(ModuleError::PolicyViolation(
-                "network namespace isolation (unshare -n) is required but unsupported on host"
-                    .to_string(),
-            ));
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    let out = if config.sandbox.enable_userns && config.sandbox.enable_mountns {
+    if !config.sandbox.enable_userns || !config.sandbox.enable_mountns || !config.use_netns || !supports_netns_in_userns(&config.sandbox) {
+        return Err(ModuleError::PolicyViolation("module scripts require user, mount and network namespaces".into()));
+    }
+    let out = {
         let sandbox_root = tempfile::tempdir_in(tmp_dir)?;
         let script_rel = script_path.strip_prefix(module_dir).unwrap_or_else(|_| {
             script_path
@@ -131,15 +119,15 @@ API_VAL="$5"
 mount -t tmpfs tmpfs "$SANDBOX_MNT"
 mkdir -p "$SANDBOX_MNT/bin" "$SANDBOX_MNT/usr" "$SANDBOX_MNT/lib" "$SANDBOX_MNT/dev" "$SANDBOX_MNT/tmp" "$SANDBOX_MNT/modpath"
 mount --rbind /bin "$SANDBOX_MNT/bin"
-mount -o remount,ro,bind "$SANDBOX_MNT/bin" 2>/dev/null || true
+mount -o remount,ro,bind "$SANDBOX_MNT/bin"
 mount --rbind /usr "$SANDBOX_MNT/usr"
-mount -o remount,ro,bind "$SANDBOX_MNT/usr" 2>/dev/null || true
+mount -o remount,ro,bind "$SANDBOX_MNT/usr"
 mount --rbind /lib "$SANDBOX_MNT/lib"
-mount -o remount,ro,bind "$SANDBOX_MNT/lib" 2>/dev/null || true
+mount -o remount,ro,bind "$SANDBOX_MNT/lib"
 if [ -e /lib64 ]; then
   mkdir -p "$SANDBOX_MNT/lib64"
   mount --rbind /lib64 "$SANDBOX_MNT/lib64"
-  mount -o remount,ro,bind "$SANDBOX_MNT/lib64" 2>/dev/null || true
+  mount -o remount,ro,bind "$SANDBOX_MNT/lib64"
 fi
 : > "$SANDBOX_MNT/dev/null"
 mount --bind /dev/null "$SANDBOX_MNT/dev/null"
@@ -157,7 +145,6 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
   /bin/sh "/modpath/$SCRIPT_REL"
 "#;
 
-        if netns_active {
             run_in_userns_with_timeout(
                 "/usr/bin/unshare",
                 &[
@@ -176,71 +163,6 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
                 &config.sandbox,
                 config.timeout,
             )?
-        } else {
-            run_in_userns_with_timeout(
-                "/bin/sh",
-                &[
-                    "-c",
-                    CHROOT_SCRIPT,
-                    "anr-sandbox",
-                    &sandbox_mnt,
-                    &mod_dir_str,
-                    &tmp_dir_str,
-                    &script_rel_str,
-                    &api_val,
-                ],
-                &config.sandbox,
-                config.timeout,
-            )?
-        }
-    } else {
-        let modpath_env = format!("MODPATH={}", module_dir.display());
-        let tmpdir_env = format!("TMPDIR={}", tmp_dir.display());
-        let api_env = format!("API={}", config.api_level);
-        let script_str = script_path.to_string_lossy().into_owned();
-
-        if netns_active {
-            run_in_userns_with_timeout(
-                "/usr/bin/unshare",
-                &[
-                    "-n",
-                    "--",
-                    "/usr/bin/env",
-                    "-i",
-                    "PATH=/usr/bin:/bin",
-                    &modpath_env,
-                    &tmpdir_env,
-                    "BOOTMODE=true",
-                    &api_env,
-                    "ARCH=arm64",
-                    "IS64BIT=true",
-                    "OUTFD=1",
-                    "/bin/sh",
-                    &script_str,
-                ],
-                &config.sandbox,
-                config.timeout,
-            )?
-        } else {
-            run_in_userns_with_timeout(
-                "/usr/bin/env",
-                &[
-                    "-i",
-                    "PATH=/usr/bin:/bin",
-                    &modpath_env,
-                    &tmpdir_env,
-                    "BOOTMODE=true",
-                    &api_env,
-                    "ARCH=arm64",
-                    "IS64BIT=true",
-                    "OUTFD=1",
-                    "/bin/sh",
-                    &script_str,
-                ],
-                &config.sandbox,
-                config.timeout,
-            )?
-        }
     };
 
     let status_code = out.status.code().unwrap_or(-1);
@@ -260,6 +182,6 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
         status_code,
         stdout,
         stderr,
-        network_isolated: netns_active,
+        network_isolated: true,
     })
 }

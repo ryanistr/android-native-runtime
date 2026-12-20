@@ -1,9 +1,7 @@
 use anr_su::client::SuClient;
 use anr_su::error::AnrSuError;
-use anr_su::exec::{execute_controlled, SuExecConfig};
 use runtime_core::exit_codes::ExitCode;
 use runtime_core::proto::SuAuthorizeRequest;
-use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
 
@@ -171,15 +169,7 @@ fn run() -> Result<i32, AnrSuError> {
         return Err(AnrSuError::PolicyDenied(auth.reason));
     }
 
-    let mut exec_cfg = SuExecConfig::new(cli.command, cli.args);
-    if caller_euid != 0 {
-        exec_cfg.sandbox.drop_caps.clear();
-    }
-
-    let output = execute_controlled(&exec_cfg)?;
-    let _ = io::stdout().write_all(&output.stdout);
-    let _ = io::stderr().write_all(&output.stderr);
-    Ok(output.status.code().unwrap_or(1))
+    Err(AnrSuError::PolicyDenied("Android guest execution is unavailable. Host commands are disabled.".into()))
 }
 
 fn main() {
