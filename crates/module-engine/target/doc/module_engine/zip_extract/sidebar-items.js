@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["crc32","extract_zip_bytes_safe","extract_zip_safe","inflate_raw","validate_zip_bytes"],"struct":["ZipEntryInfo","ZipLimits"]};
