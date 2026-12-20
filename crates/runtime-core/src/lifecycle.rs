@@ -294,6 +294,9 @@ pub struct SharedRuntimeDaemon {
     overlays_disabled: bool,
     root_disabled: bool,
     last_error: Option<String>,
+    boot_generation: u64,
+    supervisor_pid: Option<u32>,
+    active_image_pin: Option<String>,
 }
 
 impl SharedRuntimeDaemon {
@@ -308,6 +311,9 @@ impl SharedRuntimeDaemon {
             overlays_disabled: false,
             root_disabled: false,
             last_error: None,
+            boot_generation: 0,
+            supervisor_pid: None,
+            active_image_pin: None,
         }
     }
 
@@ -347,12 +353,33 @@ impl SharedRuntimeDaemon {
         &self.sessions
     }
 
+    pub fn boot_generation(&self) -> u64 {
+        self.boot_generation
+    }
+
+    pub fn supervisor_pid(&self) -> Option<u32> {
+        self.supervisor_pid
+    }
+
+    pub fn set_supervisor_pid(&mut self, pid: Option<u32>) {
+        self.supervisor_pid = pid;
+    }
+
+    pub fn active_image_pin(&self) -> Option<&str> {
+        self.active_image_pin.as_deref()
+    }
+
+    pub fn set_active_image_pin(&mut self, pin: Option<String>) {
+        self.active_image_pin = pin;
+    }
+
     pub fn start_initializing(&mut self) -> Result<(), LifecycleError> {
         match self.state {
             DaemonState::Stopped | DaemonState::SafeMode => {
                 self.ready_services.clear();
                 self.sessions.clear();
                 self.idle_since_secs = None;
+                self.boot_generation = self.boot_generation.saturating_add(1);
                 self.state = DaemonState::Initializing;
                 Ok(())
             }
@@ -504,6 +531,7 @@ impl SharedRuntimeDaemon {
     pub fn finish_stopping(&mut self) -> Result<(), LifecycleError> {
         if self.state == DaemonState::Stopping {
             self.ready_services.clear();
+            self.supervisor_pid = None;
             self.state = DaemonState::Stopped;
             Ok(())
         } else {
@@ -521,6 +549,7 @@ impl SharedRuntimeDaemon {
         self.ready_services.clear();
         self.sessions.clear();
         self.idle_since_secs = None;
+        self.supervisor_pid = None;
 
         if self.consecutive_crashes >= self.config.max_crashes {
             self.state = DaemonState::SafeMode;

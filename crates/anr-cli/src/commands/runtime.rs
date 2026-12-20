@@ -509,21 +509,34 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
                 &format!("Verified image pair {id} (inactive)"),
             );
         }
-        ("start", 1) => return Err(CliError::BootFailure(images::BOOT_BLOCKER.into())),
+        ("start", 1) => {
+            let caps = runtime_core::sandbox::probe_host_capabilities();
+            let blockers = caps.container_blockers();
+            if blockers.is_empty() {
+                return Err(CliError::BootFailure(images::BOOT_BLOCKER.into()));
+            }
+            return Err(CliError::BootFailure(format!(
+                "{} Missing host prerequisites: {}",
+                images::BOOT_BLOCKER,
+                blockers.join(", ")
+            )));
+        }
         ("status" | "stop", 1) => {
-            let binderfs = fs::read_to_string("/proc/filesystems")
-                .ok()
-                .map(|list| list.split_whitespace().any(|s| s == "binder"));
-            let render_node = fs::read_dir("/dev/dri")
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .any(|e| e.file_name().as_encoded_bytes().starts_with(b"renderD"))
-                })
-                .unwrap_or(false);
+            let caps = runtime_core::sandbox::probe_host_capabilities();
+            let blockers = caps.container_blockers();
             print_output(
                 json_mode,
-                &json!({"scope":"local_android","available":false,"running":false,"boot_backend":false,"blocker":images::BOOT_BLOCKER,"binderfs_listed":binderfs,"render_node_listed":render_node}),
+                &json!({
+                    "scope": "local_android",
+                    "available": false,
+                    "running": false,
+                    "boot_backend": false,
+                    "blocker": images::BOOT_BLOCKER,
+                    "binderfs_listed": caps.binderfs_listed,
+                    "render_node_listed": caps.render_node,
+                    "capabilities": caps,
+                    "blockers": blockers,
+                }),
                 images::BOOT_BLOCKER,
             );
         }

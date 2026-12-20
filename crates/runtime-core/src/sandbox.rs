@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -346,4 +348,130 @@ pub fn run_in_userns_with_timeout(
         stdout,
         stderr,
     })
+}
+
+/// Host kernel and device capabilities required for an ANR-owned local Android container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCapabilities {
+    pub binderfs_listed: bool,
+    pub overlayfs_listed: bool,
+    pub binder_device: bool,
+    pub ashmem_device: bool,
+    pub render_node: bool,
+    pub kvm_device: bool,
+    pub userns_available: bool,
+}
+
+impl HostCapabilities {
+    /// Returns human-readable missing kernel prerequisites for local Android container boot.
+    pub fn container_blockers(&self) -> Vec<&'static str> {
+        let mut blockers = Vec::new();
+        if !self.binderfs_listed {
+            blockers.push("binderfs not listed in /proc/filesystems");
+        }
+        if !self.overlayfs_listed {
+            blockers.push("overlayfs not listed in /proc/filesystems");
+        }
+        if !self.binder_device {
+            blockers.push("/dev/binder device missing");
+        }
+        if !self.ashmem_device {
+            blockers.push("/dev/ashmem device missing");
+        }
+        if !self.render_node {
+            blockers.push("/dev/dri/renderD* missing");
+        }
+        if !self.userns_available {
+            blockers.push("unprivileged user namespaces unavailable");
+        }
+        blockers
+    }
+
+    pub fn can_boot_container(&self) -> bool {
+        self.container_blockers().is_empty()
+    }
+}
+
+/// Probes the current Linux host for ANR local Android container prerequisites.
+/// Never starts or attaches to an external runtime, emulator, or device.
+pub fn probe_host_capabilities() -> HostCapabilities {
+    let filesystems = std::fs::read_to_string("/proc/filesystems").ok();
+    let has_fs = |name: &str| {
+        filesystems
+            .as_deref()
+            .map(|list| list.split_whitespace().any(|s| s == name))
+            .unwrap_or(false)
+    };
+    let binderfs_listed = has_fs("binder");
+    let overlayfs_listed = has_fs("overlay");
+    let binder_device = Path::new("/dev/binder").exists()
+        || Path::new("/dev/binderfs/binder").exists()
+        || Path::new("/dev/binderfs/binder-control").exists();
+    let ashmem_device = Path::new("/dev/ashmem").exists();
+    let render_node = std::fs::read_dir("/dev/dri")
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().as_encoded_bytes().starts_with(b"renderD"))
+        })
+        .unwrap_or(false);
+    let kvm_device = Path::new("/dev/kvm").exists();
+    let userns_available = Command::new("unshare")
+        .args(["-Ur", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    HostCapabilities {
+        binderfs_listed,
+        overlayfs_listed,
+        binder_device,
+        ashmem_device,
+        render_node,
+        kvm_device,
+        userns_available,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_capabilities_reports_missing_prerequisites() {
+        let caps = HostCapabilities {
+            binderfs_listed: false,
+            overlayfs_listed: true,
+            binder_device: false,
+            ashmem_device: false,
+            render_node: false,
+            kvm_device: false,
+            userns_available: true,
+        };
+        assert!(!caps.can_boot_container());
+        let blockers = caps.container_blockers();
+        assert_eq!(blockers.len(), 4);
+        assert!(blockers.contains(&"binderfs not listed in /proc/filesystems"));
+        assert!(blockers.contains(&"/dev/binder device missing"));
+        assert!(blockers.contains(&"/dev/ashmem device missing"));
+        assert!(blockers.contains(&"/dev/dri/renderD* missing"));
+    }
+
+    #[test]
+    fn host_capabilities_ready_when_all_container_reqs_present() {
+        let caps = HostCapabilities {
+            binderfs_listed: true,
+            overlayfs_listed: true,
+            binder_device: true,
+            ashmem_device: true,
+            render_node: true,
+            kvm_device: false,
+            userns_available: true,
+        };
+        assert!(caps.can_boot_container());
+        assert!(caps.container_blockers().is_empty());
+    }
 }
