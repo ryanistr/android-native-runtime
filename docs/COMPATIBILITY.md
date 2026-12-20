@@ -48,3 +48,5 @@ The old command translated a generated instruction sequence. Its 17-byte output 
 ## 5. Current local execution
 
 No Android package has been demonstrated running under ANR. The launcher displays a host library and disables launch. The CLI rejects launch of a locally imported package with exit 6. Legacy device bindings are ignored. Local profiles can share an inventory entry. They have no provisioned Android users or account sessions. The local ARM64 arithmetic experiment and [image staging](PROVISIONING.md) have separate component tests.
+
+The [27-step product run](INTEGRATION.md) stops at step 3. The installed launcher rendered under Xvfb. Local startup exited 5 before any Google or Android service could run.

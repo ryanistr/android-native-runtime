@@ -27,3 +27,5 @@ After the unrooted baseline, verify the guest UID map, SELinux policy, mount pro
 5. Test a supported ARM64 game from a clean installation without external execution software or device setup. Record frame timestamps, errors and unsupported requirements. HSR login and full resource downloads need legitimate delivery and supported services. Publish only reviewed, redacted evidence.
 
 Each gate needs direct evidence from ANR. Stop release validation at the first unmet prerequisite. Run independent component tests separately.
+
+Section 15 priority order supersedes earlier numbering. Complete local boot first, then ARM64 and graphics, Google services, isolated profiles, embedded root activation, product integration and game benchmarks. Include inactive root infrastructure in every product image. Follow [live checks](INTEGRATION.md).

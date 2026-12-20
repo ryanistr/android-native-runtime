@@ -85,3 +85,5 @@ flowchart LR
 ```
 
 Cache identity must cover package and profile, source library digest, translator build and settings, guest ABI and bridge version, target CPU architecture and features, and dependency versions. Asset downloads remain app-managed. Separately journal OS, root, module and translation backend updates. A failed framework upgrade must support rollback with root disabled.
+
+Use asynchronous local commands and authenticated supervisor events. The supervisor owns live state. Require [embedded infrastructure](adr/ADR-0008-minimal-image.md) in all product images. Only activation and overlays are optional.

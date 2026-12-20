@@ -9,7 +9,7 @@ The CLI can stage [pinned filesystem images](docs/PROVISIONING.md), import signe
 Use a disposable Linux x86-64 environment. On Debian 13 install these packages and a current stable Rust toolchain through [rustup](https://rustup.rs/) with the default profile. The verification machine used rustc 1.100.1. Include the system administration utilities directory in PATH.
 
 ```sh
-sudo apt-get install build-essential pkg-config libsqlite3-dev libgl1 libegl1 libgles2 \
+sudo apt-get install curl ca-certificates build-essential pkg-config libsqlite3-dev libgl1 libegl1 libgles2 \
   libvulkan1 libgl1-mesa-dri mesa-vulkan-drivers xvfb xauth libx11-6 libxkbcommon0 \
   libwayland-client0 desktop-file-utils apksigner aapt default-jre-headless openssl \
   coreutils util-linux e2fsprogs clang binutils python3 git
@@ -40,3 +40,5 @@ Use `target/debug/anr-launcher` in a desktop session. Use disposable data and ve
 ## Public development
 
 Contribute to this existing public repository under its [license](LICENSE). Preserve upstream history, copyright notices and applicable licenses. Keep credentials, APKs, game data, Android images, Google binaries and proprietary translators out of Git. Provision restricted components separately through authorized channels. Review [AGENTS.md](AGENTS.md), [vision](docs/PROJECT_VISION.md), [research](docs/RESEARCH.md), [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
+
+See [host installation](docs/INSTALLATION.md) and [product integration checks](docs/INTEGRATION.md). The [minimal Android image and embedded root infrastructure](docs/adr/ADR-0008-minimal-image.md) remain unimplemented. Root controls currently manage host policy only.

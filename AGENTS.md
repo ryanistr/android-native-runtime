@@ -58,3 +58,5 @@ Current host schema managed by `application-storage::db::StateDb`. One host inve
 cargo check --workspace --all-targets
 cargo test --workspace
 ```
+
+Preserve the approved egui frontend. Build a standalone local Android gaming platform for Linux x86-64. Follow ADR 0008. Require embedded root infrastructure in every product image with activation controlled per isolated profile. Follow docs/INTEGRATION.md through actual local execution before claiming product success.
