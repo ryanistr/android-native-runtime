@@ -1,25 +1,42 @@
-# android-native-runtime
+# Android Native Runtime
 
-**Development prototype.** This Rust workspace provides a CLI, egui launcher, APK inventory, translation experiments and host-side policy tools. It cannot currently boot Android or independently run ARM64 games. The optional [ADB launch path](docs/COMPATIBILITY.md#5-launch-on-a-configured-android-guest) requires a provisioned guest. [App list and profiles](docs/COMPATIBILITY.md#5-launch-on-a-configured-android-guest) support sharing one signed package across separately provisioned Android users.
+**Experimental Linux x86-64 host tools. ANR cannot boot Android or run games yet.** The goal is a standalone compatibility runtime that owns a shared Android userspace, translates ARM64 locally and presents accelerated desktop windows. See the [source audit](docs/EXECUTION_AUDIT.md), [current readiness](docs/READINESS.md) and [local execution decision](docs/adr/ADR-0006-local-runtime.md).
 
-**Use disposable data only.** Imports require a valid single-signer APK. Check the first signer against a trusted publisher independently. One profile owns the local package and can explicitly grant other profiles access. Android controls accounts, saves and authentication. No live Android or Google session has been verified here.
+The CLI can stage [pinned filesystem images](docs/PROVISIONING.md), import signed APKs into a local library and manage host policy. The egui launcher displays supported raster APK icons with a fallback, tiles or a vertical list, and named local profiles. Sharing grants library visibility only. An Android user, Google login, game save isolation and live Package Manager transactions all require further work. The old external launch path and device bindings are retired. Legacy grants do not transfer.
 
-Read [current evidence and blockers](docs/READINESS.md), [project vision](docs/PROJECT_VISION.md), [architecture](docs/ARCHITECTURE.md), [provider decision](docs/adr/ADR-0005-shared-provider.md), [roadmap](docs/ROADMAP.md) and [security requirements](docs/SECURITY.md).
+## Reproduce the host checks
 
-## Build & Test
+Use a disposable Linux x86-64 environment. On Debian 13 install these packages and a current stable Rust toolchain through [rustup](https://rustup.rs/) with the default profile. The verification machine used rustc 1.100.1. Include the system administration utilities directory in PATH.
 
-### Prerequisites
-- Android SDK `apksigner` on PATH with Java, plus OpenSSL for disposable test keys. Guest operations require `adb` and GNU `timeout`.
-- Rust toolchain (`cargo`, `rustc`, edition 2021)
-- `libsqlite3-dev` (`pkg-config --libs sqlite3`)
-- Linux kernel with user namespaces (`unshare -Umr`), `tmpfs`, and `overlay` support for sandbox and OverlayFS integration tests
-- Graphics diagnostics tests also expect Xvfb, Mesa drivers and GL, EGL, GLES and Vulkan libraries.
-
-### Commands
-
-```bash
-cargo check --locked --workspace --all-targets
-cargo test --locked --workspace --no-fail-fast
+```sh
+sudo apt-get install build-essential pkg-config libsqlite3-dev libgl1 libegl1 libgles2 \
+  libvulkan1 libgl1-mesa-dri mesa-vulkan-drivers xvfb xauth libx11-6 libxkbcommon0 \
+  libwayland-client0 desktop-file-utils apksigner aapt default-jre-headless openssl \
+  coreutils util-linux e2fsprogs clang binutils python3 git
+export PATH="/usr/sbin:$PATH"
+git clone https://github.com/ryanistr/android-native-runtime.git
+cd android-native-runtime
+cargo fetch --locked
+cargo check --locked --offline --workspace --all-targets
+cargo test --locked --offline --workspace --no-fail-fast
+cargo build --locked --offline -p launcher -p anr-cli
+XDG_DATA_HOME=$(mktemp -d) xvfb-run -a target/debug/anr-launcher --smoke-test --verify-views
+scripts/test_android_leaf.sh
 ```
 
-These commands validate host components. A full Linux VM can provide namespace and mount support for the Rust tests. It does not replace the separate Android integration environment.
+Run as an ordinary user. The sandbox tests require user, mount and network namespaces, tmpfs and OverlayFS. Restricted containers can deny these operations. Run the suite on a suitable Linux installation or disposable Linux VM without disabling host protections. The VM supplies a Linux kernel for tests only. The compiler experiment uses Clang's AArch64 target and rust-lld to build a freestanding arithmetic function. It exercises neither JNI nor an Android application.
+
+## Inspect the execution boundary
+
+```sh
+target/debug/anr --json runtime status
+python3 scripts/review_runtime.py
+```
+
+The probe uses temporary storage and exits **5** at Android startup. This is an outstanding failure. The separate `policy-service start|status|stop` commands manage only a host policy socket and development hooks. Use trusted test fixtures only. No device, external emulator or Waydroid setup can complete the probe.
+
+Use `target/debug/anr-launcher` in a desktop session. Use disposable data and verify the first APK signer against a trusted publisher. Back up older inventories before migration. See [security](docs/SECURITY.md), [compatibility](docs/COMPATIBILITY.md) and [benchmarks](docs/BENCHMARKS.md).
+
+## Public development
+
+Contribute to this existing public repository under its [license](LICENSE). Preserve upstream history, copyright notices and applicable licenses. Keep credentials, APKs, game data, Android images, Google binaries and proprietary translators out of Git. Provision restricted components separately through authorized channels. Review [AGENTS.md](AGENTS.md), [vision](docs/PROJECT_VISION.md), [research](docs/RESEARCH.md), [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).

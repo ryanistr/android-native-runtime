@@ -12,4 +12,4 @@
 
 ## External services and release policy
 
-Never bypass authentication, attestation, anti-cheat, DRM or package signatures. Treat [Play Integrity](https://developer.android.com/google/play/integrity/verdicts) responses as service decisions. Availability, licensing, authentication, certification and device integrity are distinct. Report unobserved properties as unknown. Do not store tokens, account information, APKs, game data or proprietary Google components in Git or test artifacts. Check visibility before publication and revoke exposed credentials.
+Never bypass authentication, attestation, anti-cheat, DRM or package signatures. Treat [Play Integrity](https://developer.android.com/google/play/integrity/verdicts) responses as service decisions. Availability, licensing, authentication, certification and device integrity are distinct. Report unobserved properties as unknown. Do not store tokens, account information, APKs, game data or proprietary Google components in Git or test artifacts. Review all public changes for sensitive data and revoke exposed credentials.

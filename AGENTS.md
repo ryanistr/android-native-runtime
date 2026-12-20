@@ -14,7 +14,7 @@ Develop publicly in the existing ryanistr/android-native-runtime repository. Pre
 2. **No Anti-Cheat / DRM / Play Integrity Bypass:** `runtime-core::policy::AntiCheatPolicyGate` enforces that attestation fabrication, Play Integrity spoofing, anti-cheat bypass, DRM bypass, and APK signature mutation are strictly rejected (`ExitCode::PolicyViolation = 3`).
 3. **Host Isolation:** Android `uid=0` inside the container must remain mapped to an unprivileged host UID via `CLONE_NEWUSER`. Never execute untrusted module scripts (`customize.sh`, `post-fs-data.sh`, `service.sh`) directly on the host.
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
-5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Target one persistent local Android userspace shared across ordinary profiles. Isolate incompatible OS privileges. The Rust supervisor owns lifecycle (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
+5. **Persistent Shared Headless Runtime per Compatible Instance (`F-59`):** Target one persistent local Android userspace shared across ordinary profiles. Isolate incompatible OS privileges. The Rust supervisor owns lifecycle (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
 6. **Minimal Headless Android Distribution (`F-60`):** Only after measured framework validation consider removing Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
 7. **External services (F-61):** Support lawful external provisioning only. Android manages shared Google processes. Require legitimate WebView and authentication checks and distinguish missing services from actual integrity decisions.
 8. **Isolation:** Require verified package identity and profile ownership before any mutation. Keep the default guest unrooted. Never execute untrusted code through the host CLI. Require real guest confinement and private mount propagation before enabling modules.
@@ -30,8 +30,8 @@ Develop publicly in the existing ryanistr/android-native-runtime repository. Pre
 | `2` | `ValidationError` | Invalid arguments, path traversal, or schema validation failure |
 | `3` | `PolicyViolation` | Security/policy violation (spoofing attempt, root disabled, signature mismatch) |
 | `4` | `DependencyOrCollision` | Module dependency unmet or `system/` file collision |
-| `5` | `BootFailure` | Runtime boot timeout or crash loop (Safe Mode triggered) |
-| `6` | `IpcUnreachable` | Daemon / Unix domain socket unreachable |
+| `5` | `BootFailure` | Missing Android boot backend or failed policy hooks |
+| `6` | `IpcUnreachable` | Local Android unavailable or policy socket unreachable |
 
 ### 3.2 Target host-to-Container & Launcher-to-Daemon IPC (`runtime-core::proto`)
 
@@ -43,6 +43,7 @@ Develop publicly in the existing ryanistr/android-native-runtime repository. Pre
 ### 3.3 SQLite Schema (`~/.local/share/android-native-runtime/state.db`)
 
 Current host schema managed by `application-storage::db::StateDb`. One host inventory owner per package. Explicit shares grant inventory access only.
+- `library_shares(package_name, profile_id)` grants local inventory visibility only. Never reuse legacy device grants.
 - `profiles(id PK, name, kind CHECK('default'|'rooted'|'custom'), root_enabled, active, created_at)`
 - `modules(id, version, version_code, name, author, description, dependencies_json, conflicts_json, enabled, profile_id, installed_at, PK(id, profile_id))`
 - `root_policies(profile_id, package_name, uid, decision CHECK('allow'|'deny'|'prompt'), updated_at, PK(profile_id, package_name))`

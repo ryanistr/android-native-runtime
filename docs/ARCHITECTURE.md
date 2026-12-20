@@ -2,7 +2,7 @@
 
 ## Implemented host components
 
-The public workspace has an egui launcher, local package inventory, profile settings, policy server and Linux component experiments. The [audit](EXECUTION_AUDIT.md) explains why the historical external activity request failed the execution goal. There is no Android boot backend yet.
+The public workspace has an egui launcher, local [image staging](PROVISIONING.md), package inventory, profile settings, policy server and Linux component experiments. The [audit](EXECUTION_AUDIT.md) explains why the historical external activity request failed the execution goal. There is no Android boot backend yet.
 
 ## Target design
 
