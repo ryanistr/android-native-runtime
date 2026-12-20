@@ -6,17 +6,32 @@ use package_manager::PackageManager;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-
 pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
         "install" => cmd_install(&args[1..], json_mode),
         "update" => cmd_update(&args[1..], json_mode),
+        "share" | "unshare" if args.len() == 3 => {
+            let ctx = CliContext::open()?;
+            PackageManager::new().share_app(
+                &ctx.db,
+                ctx.active_profile_id(),
+                &args[1],
+                &args[2],
+                sub == "share",
+            )?;
+            print_output(
+                json_mode,
+                &json!({"shared":sub=="share","package":args[1],"profile":args[2]}),
+                "App sharing updated",
+            );
+            Ok(())
+        }
         "launch" => cmd_launch(&args[1..], json_mode),
         "list" => cmd_list(&args[1..], json_mode),
         "remove" => cmd_remove(&args[1..], json_mode),
         "" => Err(CliError::Validation(
-            "missing app subcommand (install|update|launch|list|remove)".to_string(),
+            "missing app subcommand (install|update|launch|list|remove|share|unshare)".to_string(),
         )),
         other => Err(CliError::Validation(format!(
             "unknown app subcommand '{other}'"
@@ -59,7 +74,10 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
         &res,
         &format!(
             "Installed '{}' v{} (version_code={}, abi={})",
-            res.record.package_name, res.record.version_name, res.record.version_code, res.record.abi
+            res.record.package_name,
+            res.record.version_name,
+            res.record.version_code,
+            res.record.abi
         ),
     );
     Ok(())
@@ -143,7 +161,8 @@ fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
         )));
     }
     let ctx = CliContext::open()?;
-    let apps = PackageManager::new().list_apps(&ctx.db, &ctx.layout, Some(ctx.active_profile_id()))?;
+    let apps =
+        PackageManager::new().list_apps(&ctx.db, &ctx.layout, Some(ctx.active_profile_id()))?;
     let payload = json!({
         "apps": apps,
     });
@@ -166,7 +185,8 @@ fn cmd_remove(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr app remove <pkg>".to_string()))?;
     let ctx = CliContext::open()?;
-    let removed = PackageManager::new().uninstall_app(&ctx.db, &ctx.layout, ctx.active_profile_id(), pkg)?;
+    let removed =
+        PackageManager::new().uninstall_app(&ctx.db, &ctx.layout, ctx.active_profile_id(), pkg)?;
     let payload = json!({
         "removed": removed,
         "package_name": pkg,

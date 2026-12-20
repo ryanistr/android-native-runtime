@@ -33,15 +33,12 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
-    let report = DiagnosticsEngine::generate_report(
-        &profile_id,
-        root_enabled,
-        ext_gms.as_deref(),
-    )?;
+    let report = DiagnosticsEngine::generate_report(&profile_id, root_enabled, ext_gms.as_deref())?;
 
     let retained_components = MinimalDistributionSpec::REQUIRED_CORE.to_vec();
     let stripped_components = MinimalDistributionSpec::DEFAULT_STRIPPED.to_vec();
-    let guest = package_manager::check_guest(&ctx.layout,&profile_id);
+    let guest = package_manager::AndroidUser::load(&ctx.db, &ctx.layout, &profile_id)
+        .and_then(|user| package_manager::check_guest(&user));
     let payload = json!({
         "profile_id": report.profile_id,
         "root_enabled": report.root_enabled,

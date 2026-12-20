@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS applications (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS android_users (
+    profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+    serial TEXT NOT NULL,
+    user_id INTEGER NOT NULL CHECK(user_id >= 0),
+    UNIQUE(serial, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS shared_apps (
+    package_name TEXT NOT NULL REFERENCES applications(package_name) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES android_users(profile_id) ON DELETE CASCADE,
+    PRIMARY KEY(package_name, profile_id)
+);
+
 CREATE TABLE IF NOT EXISTS translation_cache (
     key TEXT PRIMARY KEY,
     package_name TEXT NOT NULL,

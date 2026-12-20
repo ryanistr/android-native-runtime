@@ -199,7 +199,7 @@ impl NavTab {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Apps => "Library",
+            Self::Apps => "App list",
             Self::Runtime => "Performance",
             Self::Root => "Root access",
             Self::Modules => "Modules",
@@ -210,7 +210,6 @@ impl NavTab {
             Self::Recovery => "Recovery",
         }
     }
-
 }
 
 /// Resolve `StorageLayout` matching `crates/anr-cli/src/context.rs` (`ANR_DATA_DIR` -> `XDG_DATA_HOME`).
@@ -262,6 +261,10 @@ pub struct LauncherState {
     pub hook_status_summary: String,
 
     // View input buffers
+    pub app_stage: usize,
+    pub app_search: String,
+    pub import_open: bool,
+    pub account_job: Option<std::thread::JoinHandle<Result<(), PackageError>>>,
     pub confirm_remove: Option<String>,
     pub app_apk_input: String,
     pub app_splits_input: String,
@@ -348,6 +351,10 @@ impl LauncherState {
             diag_report: None,
             rootsvc_reachable: false,
             hook_status_summary: "idle (not started)".to_string(),
+            app_stage: 0,
+            app_search: String::new(),
+            import_open: false,
+            account_job: None,
             confirm_remove: None,
             app_apk_input: String::new(),
             app_splits_input: String::new(),
@@ -510,7 +517,12 @@ impl LauncherState {
     }
 
     pub fn remove_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
-        PackageManager::new().uninstall_app(&self.db, &self.layout, self.active_profile_id(), pkg)?;
+        PackageManager::new().uninstall_app(
+            &self.db,
+            &self.layout,
+            self.active_profile_id(),
+            pkg,
+        )?;
         self.refresh_all()?;
         self.set_status(false, format!("Removed package '{pkg}'"));
         Ok(())
@@ -562,7 +574,10 @@ impl LauncherState {
             "[Desktop Entry]\nType=Application\nName={pkg} (ANR)\nExec=anr app launch {pkg}\nIcon=anr-launcher\nCategories=Game;\nTerminal=false\n"
         );
         fs::write(&desktop_path, content)?;
-        self.set_status(false, format!("Created shortcut at {}", desktop_path.display()));
+        self.set_status(
+            false,
+            format!("Created shortcut at {}", desktop_path.display()),
+        );
         Ok(desktop_path)
     }
 
@@ -614,7 +629,10 @@ impl LauncherState {
         Ok(())
     }
 
-    pub fn save_default_prompt_action(&mut self, decision: RootDecision) -> Result<(), LauncherError> {
+    pub fn save_default_prompt_action(
+        &mut self,
+        decision: RootDecision,
+    ) -> Result<(), LauncherError> {
         self.root_cfg.default_prompt_action = decision;
         self.root_cfg.save(&self.root_cfg_path)?;
         self.set_status(false, format!("Default prompt action set to {decision}"));
@@ -625,11 +643,20 @@ impl LauncherState {
 
     pub fn toggle_module(&mut self, id: &str, enabled: bool) -> Result<(), LauncherError> {
         let profile_id = self.active_profile_id().to_string();
-        ModuleRegistry::new().set_module_enabled(&self.db, &self.layout, &profile_id, id, enabled)?;
+        ModuleRegistry::new().set_module_enabled(
+            &self.db,
+            &self.layout,
+            &profile_id,
+            id,
+            enabled,
+        )?;
         self.root_cfg.pending_restart = true;
         self.root_cfg.save(&self.root_cfg_path)?;
         self.refresh_all()?;
-        self.set_status(false, format!("Module '{id}' enabled={enabled} (restart required)"));
+        self.set_status(
+            false,
+            format!("Module '{id}' enabled={enabled} (restart required)"),
+        );
         Ok(())
     }
 
@@ -671,7 +698,10 @@ impl LauncherState {
         fs::write(mod_dir.join("system.prop"), &self.system_prop_editor)?;
         self.root_cfg.pending_restart = true;
         self.root_cfg.save(&self.root_cfg_path)?;
-        self.set_status(false, format!("Saved system.prop for '{id}' (restart required)"));
+        self.set_status(
+            false,
+            format!("Saved system.prop for '{id}' (restart required)"),
+        );
         Ok(())
     }
 
@@ -693,7 +723,10 @@ impl LauncherState {
         self.root_cfg.pending_restart = true;
         self.root_cfg.save(&self.root_cfg_path)?;
         self.refresh_all()?;
-        self.set_status(false, format!("Installed module '{}' v{}", rec.id, rec.version));
+        self.set_status(
+            false,
+            format!("Installed module '{}' v{}", rec.id, rec.version),
+        );
         Ok(rec)
     }
 
@@ -708,7 +741,10 @@ impl LauncherState {
         let profile_id = self.active_profile_id().to_string();
         RootPolicyStore::new(&self.db).set_policy(&profile_id, pkg, uid, decision)?;
         self.refresh_all()?;
-        self.set_status(false, format!("Policy updated: {pkg} (uid {uid}) -> {decision}"));
+        self.set_status(
+            false,
+            format!("Policy updated: {pkg} (uid {uid}) -> {decision}"),
+        );
         Ok(())
     }
 
@@ -758,6 +794,12 @@ impl LauncherState {
             let mut pm = ProfileManager::new(&mut self.db, &self.layout);
             pm.switch_profile(id)?
         };
+        self.app_stage = 0;
+        self.app_search.clear();
+        self.import_open = false;
+        self.app_apk_input.clear();
+        self.app_splits_input.clear();
+        self.confirm_remove = None;
         self.root_cfg.active_profile = record.id.clone();
         self.root_cfg.pending_restart = true;
         self.root_cfg.save(&self.root_cfg_path)?;
@@ -782,12 +824,17 @@ impl LauncherState {
         Ok(rec)
     }
 
-    pub fn clone_profile(&mut self, source_id: &str, new_id: &str, new_name: &str) -> Result<ProfileRecord, LauncherError> {
+    pub fn clone_profile(
+        &mut self,
+        source_id: &str,
+        new_id: &str,
+        new_name: &str,
+    ) -> Result<ProfileRecord, LauncherError> {
         let (src_kind, src_root) = {
             let pm = ProfileManager::new(&mut self.db, &self.layout);
-            let src = pm
-                .get_profile(source_id)?
-                .ok_or_else(|| LauncherError::Validation(format!("source profile '{source_id}' not found")))?;
+            let src = pm.get_profile(source_id)?.ok_or_else(|| {
+                LauncherError::Validation(format!("source profile '{source_id}' not found"))
+            })?;
             (src.kind, src.root_enabled)
         };
         let target_kind = if src_kind == ProfileKind::Default {
@@ -812,7 +859,10 @@ impl LauncherState {
 
     // --- F-56 Recovery & Safe Mode ---
 
-    pub fn create_manual_snapshot(&mut self, notes: Option<String>) -> Result<SnapshotRecord, LauncherError> {
+    pub fn create_manual_snapshot(
+        &mut self,
+        notes: Option<String>,
+    ) -> Result<SnapshotRecord, LauncherError> {
         let profile_id = self.active_profile_id().to_string();
         let active_modules: Vec<String> = self
             .modules
@@ -834,7 +884,10 @@ impl LauncherState {
         Ok(rec)
     }
 
-    pub fn rollback_snapshot(&mut self, snapshot_id: &str) -> Result<SnapshotRecord, LauncherError> {
+    pub fn rollback_snapshot(
+        &mut self,
+        snapshot_id: &str,
+    ) -> Result<SnapshotRecord, LauncherError> {
         let profile_id = self.active_profile_id().to_string();
         let rec = RecoveryManager::rollback_to_snapshot(
             &mut self.db,
@@ -854,7 +907,10 @@ impl LauncherState {
     pub fn toggle_safe_mode(&mut self, enable: bool) -> Result<(), LauncherError> {
         if enable {
             self.trigger_safe_mode("manual Safe Mode enabled via launcher")?;
-            self.set_status(false, "Safe Mode enabled (modules & root bypassed on next start)");
+            self.set_status(
+                false,
+                "Safe Mode enabled (modules & root bypassed on next start)",
+            );
         } else {
             self.root_cfg.safe_mode = false;
             self.root_cfg.save(&self.root_cfg_path)?;

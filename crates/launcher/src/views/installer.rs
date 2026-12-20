@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Install module","Choose a trusted ZIP. Installation scripts require Linux namespace isolation.");
+    theme::heading(
+        ui,
+        "Install module",
+        "Choose a trusted ZIP. Installation scripts require Linux namespace isolation.",
+    );
 
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -16,7 +20,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .hint_text("/path/to/module.zip"),
             );
             if theme::secondary_button(ui, "Browse...").clicked() {
-                if let Some(picked) = try_pick_zip_file() {
+                if let Some(picked) = pick_file("*.zip") {
                     state.module_zip_input = picked;
                 } else {
                     state.set_status(
@@ -60,9 +64,9 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     });
 }
 
-fn try_pick_zip_file() -> Option<String> {
+pub(super) fn pick_file(filter: &str) -> Option<String> {
     if let Ok(out) = Command::new("zenity")
-        .args(["--file-selection", "--file-filter=*.zip"])
+        .args(["--file-selection", &format!("--file-filter={filter}")])
         .output()
     {
         if out.status.success() {
@@ -73,7 +77,7 @@ fn try_pick_zip_file() -> Option<String> {
         }
     }
     if let Ok(out) = Command::new("kdialog")
-        .args(["--getopenfilename", ".", "*.zip"])
+        .args(["--getopenfilename", ".", filter])
         .output()
     {
         if out.status.success() {

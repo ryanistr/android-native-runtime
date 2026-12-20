@@ -8,12 +8,42 @@ use serde_json::json;
 pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
+        "bind" if args.len() == 3 => {
+            let ctx = CliContext::open()?;
+            let user = args[2]
+                .parse::<u32>()
+                .map_err(|_| CliError::Validation("expected numeric Android user ID".into()))?;
+            package_manager::AndroidUser::new(&args[1], user)?
+                .bind(&ctx.db, ctx.active_profile_id())?;
+            print_output(
+                json_mode,
+                &json!({"profile":ctx.active_profile_id(),"user_id":user}),
+                "Android target saved",
+            );
+            Ok(())
+        }
+        "accounts" if args.len() == 2 => {
+            let action = match args[1].as_str() {
+                "show" => package_manager::AccountAction::Manage,
+                "add-google" => package_manager::AccountAction::AddGoogle,
+                _ => return Err(CliError::Validation("expected show or add-google".into())),
+            };
+            let ctx = CliContext::open()?;
+            package_manager::AndroidUser::load(&ctx.db, &ctx.layout, ctx.active_profile_id())?
+                .open_accounts(action)?;
+            print_output(
+                json_mode,
+                &json!({"settings_opened":true}),
+                "Continue in Android settings",
+            );
+            Ok(())
+        }
         "list" => cmd_list(&args[1..], json_mode),
         "switch" => cmd_switch(&args[1..], json_mode),
         "create" => cmd_create(&args[1..], json_mode),
         "delete" => cmd_delete(&args[1..], json_mode),
         "" => Err(CliError::Validation(
-            "missing profile subcommand (list|switch|create|delete)".to_string(),
+            "missing profile subcommand (list|switch|create|delete|bind|accounts)".to_string(),
         )),
         other => Err(CliError::Validation(format!(
             "unknown profile subcommand '{other}'"
@@ -33,11 +63,7 @@ fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let payload = json!({
         "profiles": profiles,
     });
-    print_output(
-        json_mode,
-        &payload,
-        &format!("{} profiles", profiles.len()),
-    );
+    print_output(json_mode, &payload, &format!("{} profiles", profiles.len()));
     Ok(())
 }
 

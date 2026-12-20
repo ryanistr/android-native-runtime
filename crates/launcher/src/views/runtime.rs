@@ -34,11 +34,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 ui.add(egui::Slider::new(&mut state.hw_cfg.dpi, 120..=640).step_by(20.0));
                 ui.end_row();
 
-                ui.label("FPS Limit (input-bridge)");
+                ui.label("FPS Limit");
                 ui.add(egui::Slider::new(&mut state.hw_cfg.fps_limit, 15..=240));
                 ui.end_row();
 
-                ui.label("GPU Backend (graphics-bridge)");
+                ui.label("GPU Backend");
                 egui::ComboBox::from_id_salt("gpu_backend_combo")
                     .selected_text(&state.hw_cfg.gpu_backend)
                     .show_ui(ui, |ui| {
@@ -67,11 +67,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     });
                 ui.end_row();
 
-                ui.label("Translator Backend (binary-translator)");
+                ui.label("Translator Backend");
                 egui::ComboBox::from_id_salt("translator_combo")
                     .selected_text(&state.hw_cfg.translator_backend)
                     .show_ui(ui, |ui| {
-                        for tb in ["hybrid_aot", "dynamic_jit", "qemu_user"] {
+                        for tb in ["hybrid_aot", "dynamic_jit"] {
                             ui.selectable_value(
                                 &mut state.hw_cfg.translator_backend,
                                 tb.to_string(),

@@ -11,7 +11,12 @@ fn seed_cache(h: &TestHarness, pkg: &str) {
     let db = StateDb::open(&layout.state_db_path()).unwrap();
     let cache = TranslationCacheStore::new(&db, &layout);
     assert_eq!(cache.stats().unwrap().entry_count, 0);
-    let key = CacheKeyParams::new(pkg, "a".repeat(64), "arm64-v8a", TranslationBackend::HybridAot);
+    let key = CacheKeyParams::new(
+        pkg,
+        "a".repeat(64),
+        "arm64-v8a",
+        TranslationBackend::HybridAot,
+    );
     cache.put(&key, b"test artifact").unwrap();
     assert!(cache.get(&key).unwrap().is_some());
 }
@@ -166,13 +171,21 @@ fn split_apk_install_launch_cache_and_update_invalidation() {
     assert_eq!(code, 3);
 
     // A foreign profile cannot list or delete the package or its saves.
-    let save = stored_base.parent().unwrap().parent().unwrap().join("data/save");
-    fs::write(&save,b"keep").unwrap();
-    assert_eq!(h.run_anr_json(&["profile","switch","rooted"]).0,0);
-    assert_eq!(h.run_anr_json(&["app","list"]).1["apps"],serde_json::json!([]));
-    assert_eq!(h.run_anr_json(&["app","remove","com.anr.hsr"]).0,3);
-    assert_eq!(fs::read(&save).unwrap(),b"keep");
-    assert_eq!(h.run_anr_json(&["profile","switch","default"]).0,0);
+    let save = stored_base
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("data/save");
+    fs::write(&save, b"keep").unwrap();
+    assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
+    assert_eq!(
+        h.run_anr_json(&["app", "list"]).1["apps"],
+        serde_json::json!([])
+    );
+    assert_eq!(h.run_anr_json(&["app", "remove", "com.anr.hsr"]).0, 3);
+    assert_eq!(fs::read(&save).unwrap(), b"keep");
+    assert_eq!(h.run_anr_json(&["profile", "switch", "default"]).0, 0);
     // 6. List and remove
     let (code, list_val, _) = h.run_anr_json(&["app", "list"]);
     assert_eq!(code, 0);
@@ -351,7 +364,10 @@ fn adv_pkg_01_packaging_metadata_and_script_hardening() {
         .to_path_buf();
     let control = fs::read_to_string(repo_root.join("packaging/deb/DEBIAN/control")).unwrap();
     assert!(control.contains("libegl1"), "control missing libegl1");
-    assert!(control.contains("libxkbcommon0"), "control missing libxkbcommon0");
+    assert!(
+        control.contains("libxkbcommon0"),
+        "control missing libxkbcommon0"
+    );
 
     let build_dist = fs::read_to_string(repo_root.join("packaging/build-dist.sh")).unwrap();
     assert!(build_dist.contains("Installed-Size:"));
@@ -370,8 +386,6 @@ fn adv_pkg_01_packaging_metadata_and_script_hardening() {
         assert!(status.success(), "desktop-file-validate failed");
     }
 }
-
-
 
 #[test]
 fn launch_requires_confirmation_from_selected_guest() {
@@ -394,34 +408,65 @@ fn launch_requires_confirmation_from_selected_guest() {
 case "$4" in
 getprop) echo 1; exit 0;;
 service) echo "Service $6: found"; exit 0;;
-pm) echo package:/data/app/base.apk; exit 0;;
+cmd) [ "$5 $6 $7" = "user is-user-unlocked $USER_ID" ] || exit 2; echo true; exit 0;;
+am) case "$*" in
+"-s test-guest shell am start -W --user $USER_ID -a android.settings.SYNC_SETTINGS"|"-s test-guest shell am start -W --user $USER_ID -a android.settings.ADD_ACCOUNT_SETTINGS --esa account_types com.google") echo 'Status: ok'; exit 0;;
+esac;;
+pm) [ "$5 $6 $7 $8" = "path --user $USER_ID org.example" ] || exit 2; echo package:/data/app/base.apk; exit 0;;
 sha256sum) if [ "$TEST_EXIT" = 9 ]; then echo bad; else sha256sum "$LOCAL_APK"; fi; exit 0;;
 esac
-[ "$*" = "-s test-guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
+[ "$*" = "-s test-guest shell am start -W --user $USER_ID -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.example" ] || exit 2
 echo 'Status: ok'
 echo 'Activity: org.example/.Main'
 exit "$TEST_EXIT"
 "#).unwrap();
     fs::set_permissions(&adb, fs::Permissions::from_mode(0o700)).unwrap();
-    let launch = |exit: &str| {
+    let invoke = |exit: &str, user: &str, args: &[&str]| {
         Command::new(TestHarness::anr_bin())
-            .args(["--json", "app", "launch", "org.example"])
+            .arg("--json")
+            .args(args)
+            .env("USER_ID", user)
             .env_remove("ANR_DATA_DIR")
             .env("XDG_DATA_HOME", &h.data_home)
             .env("XDG_RUNTIME_DIR", &h.runtime_dir)
-            .env("PATH", format!("{}:{}", adb.parent().unwrap().display(), std::env::var("PATH").unwrap()))
-            .env("LOCAL_APK",&apk)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    adb.parent().unwrap().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("LOCAL_APK", &apk)
             .env("TEST_EXIT", exit)
             .output()
             .unwrap()
     };
+    let command = ["app", "launch", "org.example"];
+    let launch = |exit: &str| invoke(exit, "0", &command);
     let out = launch("0");
     assert!(out.status.success(), "{out:?}");
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["launched"], true);
     assert_eq!(result["activity"], "org.example/.Main");
-    assert_eq!(launch("9").status.code(),Some(6));
+    assert_eq!(launch("9").status.code(), Some(6));
     assert_eq!(launch("1").status.code(), Some(6));
     assert_eq!(h.run_anr_json(&["profile", "switch", "rooted"]).0, 0);
     assert_eq!(launch("0").status.code(), Some(3));
+    for args in [
+        &["profile", "bind", "test-guest", "10"][..],
+        &["profile", "switch", "default"],
+        &["profile", "bind", "test-guest", "0"],
+        &["app", "share", "org.example", "rooted"],
+        &["profile", "switch", "rooted"],
+    ] {
+        assert_eq!(h.run_anr_json(args).0, 0, "{args:?}");
+    }
+    assert!(invoke("0", "10", &command).status.success());
+    for action in ["show", "add-google"] {
+        assert!(invoke("0", "10", &["profile", "accounts", action])
+            .status
+            .success());
+    }
+    assert_eq!(h.run_anr_json(&["app", "remove", "org.example"]).0, 3);
 }

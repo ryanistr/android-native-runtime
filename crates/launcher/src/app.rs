@@ -22,9 +22,9 @@ pub struct LauncherApp {
     pub view_step: usize,
     pub rendered_views: BTreeSet<NavTab>,
     pub theme_applied: bool,
-    guest_check: Option<std::thread::JoinHandle<Result<String,package_manager::PackageError>>>,
-    checked_profile:String,
-    guest_ok:Option<bool>,
+    guest_check: Option<std::thread::JoinHandle<Result<String, package_manager::PackageError>>>,
+    checked_profile: String,
+    guest_ok: Option<bool>,
 }
 
 impl LauncherApp {
@@ -36,58 +36,85 @@ impl LauncherApp {
             view_step: 0,
             rendered_views: BTreeSet::new(),
             theme_applied: false,
-            guest_check:None,
-            checked_profile:String::new(),
-            guest_ok:None,
+            guest_check: None,
+            checked_profile: String::new(),
+            guest_ok: None,
         }
     }
 
     fn render_top_header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_header")
-            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin::symmetric(XL,MD)))
+            .frame(
+                Frame::none()
+                    .fill(BG_BASE)
+                    .inner_margin(Margin::symmetric(XL, MD)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(BUTTON);
-                    let (logo,_) = ui.allocate_exact_size(Vec2::splat(XXL),Sense::hover());
-                    icons::mark(ui.painter(),logo.center());
+                    let (logo, _) = ui.allocate_exact_size(Vec2::splat(XXL), Sense::hover());
+                    icons::mark(ui.painter(), logo.center());
                     ui.label(RichText::new("Android Native Runtime").font(medium(BODY)));
                     ui.add_space(MD);
                     ui.separator();
                     ui.add_space(SM);
-                    if self.checked_profile!=self.state.active_profile_id(){
-                        self.guest_ok=None;
-                        self.guest_check=None;
-                        self.checked_profile=self.state.active_profile_id().to_string();
-                        self.state.confirm_remove=None;
+                    if self.checked_profile != self.state.active_profile_id() {
+                        self.guest_ok = None;
+                        self.guest_check = None;
+                        self.checked_profile = self.state.active_profile_id().to_string();
+                        self.state.confirm_remove = None;
                     }
-                    if self.guest_check.as_ref().is_some_and(|job|job.is_finished()){
-                        let result=self.guest_check.take().unwrap().join();
-                        self.guest_ok=Some(matches!(result,Ok(Ok(_))));
-                        match result{
-                            Ok(Ok(_))=>self.state.set_status(false,"Android boot and display services responded."),
-                            Ok(Err(e))=>self.state.set_status(true,e.to_string()),
-                            Err(_)=>self.state.set_status(true,"Android check failed."),
+                    if self
+                        .guest_check
+                        .as_ref()
+                        .is_some_and(|job| job.is_finished())
+                    {
+                        let result = self.guest_check.take().unwrap().join();
+                        self.guest_ok = Some(matches!(result, Ok(Ok(_))));
+                        match result {
+                            Ok(Ok(_)) => self
+                                .state
+                                .set_status(false, "Android boot and display services responded."),
+                            Ok(Err(e)) => self.state.set_status(true, e.to_string()),
+                            Err(_) => self.state.set_status(true, "Android check failed."),
                         }
                     }
-                    let busy=self.guest_check.is_some();
-                    if busy {ctx.request_repaint_after(std::time::Duration::from_millis(120));}
-                    let (label,color)=match (busy,self.guest_ok){
-                        (true,_)=>("Checking Android…",ACCENT),
-                        (_,Some(true))=>("Last check passed",SUCCESS),
-                        (_,Some(false))=>("Android unavailable",WARNING),
-                        _=>("Android unchecked",TEXT_MUTED),
+                    let busy = self.guest_check.is_some();
+                    if busy {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                    }
+                    let (label, color) = match (busy, self.guest_ok) {
+                        (true, _) => ("Checking Android…", ACCENT),
+                        (_, Some(true)) => ("Last check passed", SUCCESS),
+                        (_, Some(false)) => ("Android unavailable", WARNING),
+                        _ => ("Android unchecked", TEXT_MUTED),
                     };
-                    let (dot,_) = ui.allocate_exact_size(Vec2::splat(SM),Sense::hover());
-                    ui.painter().circle_filled(dot.center(),XS,color);
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(SM), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), XS, color);
                     ui.label(RichText::new(label).color(color).size(SMALL));
-                    if self.state.root_cfg.safe_mode {theme::status_badge(ui,"Safe mode",WARNING,WARNING_SOFT);}
-                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if ui.add_enabled_ui(!busy,|ui|theme::secondary_button(ui,"Check Android")).inner.clicked(){
-                            let layout=self.state.layout.clone();
-                            let profile=self.checked_profile.clone();
-                            self.guest_check=Some(std::thread::spawn(move||package_manager::check_guest(&layout,&profile)));
+                    if self.state.root_cfg.safe_mode {
+                        theme::status_badge(ui, "Safe mode", WARNING, WARNING_SOFT);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled_ui(!busy, |ui| {
+                                theme::secondary_button(ui, "Check Android")
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            let target = package_manager::AndroidUser::load(
+                                &self.state.db,
+                                &self.state.layout,
+                                &self.checked_profile,
+                            );
+                            self.guest_check = Some(std::thread::spawn(move || {
+                                target.and_then(|user| package_manager::check_guest(&user))
+                            }));
                         }
-                        if self.state.root_cfg.pending_restart {ui.label(RichText::new("Changes pending").size(SMALL).color(WARNING));}
+                        if self.state.root_cfg.pending_restart {
+                            ui.label(RichText::new("Changes pending").size(SMALL).color(WARNING));
+                        }
                     });
                 });
                 // Status / error banner
@@ -100,12 +127,21 @@ impl LauncherApp {
                     };
                     theme::banner_frame(bg, fg).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.allocate_ui(vec2(ui.available_width()-XL*5.,BUTTON),|ui|{ui.add(egui::Label::new(egui::RichText::new(&msg).color(fg)).truncate()).on_hover_text(msg);});
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if theme::secondary_button(ui, "Dismiss").clicked() {
-                                    self.state.status_banner = None;
-                                }
+                            ui.allocate_ui(vec2(ui.available_width() - XL * 5., BUTTON), |ui| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&msg).color(fg))
+                                        .truncate(),
+                                )
+                                .on_hover_text(msg);
                             });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if theme::secondary_button(ui, "Dismiss").clicked() {
+                                        self.state.status_banner = None;
+                                    }
+                                },
+                            );
                         });
                     });
                 }
@@ -203,10 +239,13 @@ impl LauncherApp {
                     ui.horizontal(|ui| {
                         ui.add_space(MD);
                         ui.label(
-                            RichText::new(format!("Profile  /  {}", self.state.active_profile_id()))
-                                .monospace()
-                                .size(META)
-                                .color(TEXT_MUTED),
+                            RichText::new(format!(
+                                "Profile  /  {}",
+                                self.state.active_profile_id()
+                            ))
+                            .monospace()
+                            .size(META)
+                            .color(TEXT_MUTED),
                         );
                     });
                 });
@@ -294,6 +333,26 @@ impl eframe::App for LauncherApp {
             self.state.active_tab = NavTab::ALL[self.view_step];
         }
 
+        if self
+            .state
+            .account_job
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            match self.state.account_job.take().unwrap().join() {
+                Ok(Ok(())) => self.state.set_status(
+                    false,
+                    "Continue in Android settings. Sign-in stays on the guest.",
+                ),
+                Ok(Err(err)) => self.state.set_status(true, err.to_string()),
+                Err(_) => self
+                    .state
+                    .set_status(true, "Could not open Android settings."),
+            }
+        }
+        if self.state.account_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         self.render_top_header(ctx);
         self.render_sidebar(ctx);
 

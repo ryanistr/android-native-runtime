@@ -1,13 +1,15 @@
 pub mod apk;
 pub mod error;
 mod launch;
-pub use launch::check_guest;
+pub use launch::{check_guest, AccountAction, AndroidUser};
 pub mod manager;
 pub mod pms_sync;
 pub mod signature;
 pub mod updates;
 
-pub use apk::{parse_apk_bytes, parse_apk_file, parse_app_bundle, NativeLibEntry, ParsedApk, ParsedAppBundle};
+pub use apk::{
+    parse_apk_bytes, parse_apk_file, parse_app_bundle, NativeLibEntry, ParsedApk, ParsedAppBundle,
+};
 pub use error::PackageError;
 pub use manager::{InstallResult, PackageManager, UpdateResult};
 pub use pms_sync::{sync_pms_library, PmsPackageEntry, PmsSyncReport, PmsSyncSource};
@@ -100,52 +102,82 @@ mod tests {
 
     #[test]
     fn reject_unsigned_and_modified_signed_apks() {
-        let (tmp,layout,db)=setup_env();
-        let path=tmp.path().join("fixture.apk");
-        let data=build_stored_zip(&[
-            ("AndroidManifest.xml",br#"<manifest package="org.example.test" android:versionCode="7"/>"#),
-            ("META-INF/CERT.RSA",b"fake"),
-            ("anr-manifest.json",br#"{"package_name":"org.example.other","version_code":99}"#),
+        let (tmp, layout, db) = setup_env();
+        let path = tmp.path().join("fixture.apk");
+        let data = build_stored_zip(&[
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="org.example.test" android:versionCode="7"/>"#,
+            ),
+            ("META-INF/CERT.RSA", b"fake"),
+            (
+                "anr-manifest.json",
+                br#"{"package_name":"org.example.other","version_code":99}"#,
+            ),
         ]);
-        fs::write(&path,&data).unwrap();
-        let pm=PackageManager::new();
-        assert!(matches!(pm.install_app(&db,&layout,"default",&[&path]),Err(PackageError::PolicyViolation(_))));
-        crate::sign::sign(&path,false);
-        let apk=parse_apk_file(&path).unwrap();
-        assert_eq!(apk.primary_abi,"unknown");
-        assert_eq!(apk.package_name,"org.example.test");
-        assert_eq!(apk.version_code,7);
-        let mut bytes=fs::read(&path).unwrap();
-        let index=bytes.windows(16).position(|w|w==b"org.example.test").unwrap();
-        bytes[index]^=1;
+        fs::write(&path, &data).unwrap();
+        let pm = PackageManager::new();
+        assert!(matches!(
+            pm.install_app(&db, &layout, "default", &[&path]),
+            Err(PackageError::PolicyViolation(_))
+        ));
+        crate::sign::sign(&path, false);
+        let apk = parse_apk_file(&path).unwrap();
+        assert_eq!(apk.primary_abi, "unknown");
+        assert_eq!(apk.package_name, "org.example.test");
+        assert_eq!(apk.version_code, 7);
+        let mut bytes = fs::read(&path).unwrap();
+        let index = bytes
+            .windows(16)
+            .position(|w| w == b"org.example.test")
+            .unwrap();
+        bytes[index] ^= 1;
         assert!(extract_apk_signature(&bytes).is_err());
-        assert!(pm.list_apps(&db,&layout,None).unwrap().is_empty());
+        assert!(pm.list_apps(&db, &layout, None).unwrap().is_empty());
     }
 
     #[test]
-    fn failed_database_commit_restores_apks_and_saved_data(){
-        let (tmp,layout,mut db)=setup_env();
-        let path=tmp.path().join("fixture.apk");
-        let write_version=|version|{
-            let manifest=format!(r#"<manifest package="org.example.test" android:versionCode="{version}"/>"#);
-            fs::write(&path,build_stored_zip(&[("AndroidManifest.xml",manifest.as_bytes())])).unwrap();
-            crate::sign::sign(&path,false);
+    fn failed_database_commit_restores_apks_and_saved_data() {
+        let (tmp, layout, mut db) = setup_env();
+        let path = tmp.path().join("fixture.apk");
+        let write_version = |version| {
+            let manifest = format!(
+                r#"<manifest package="org.example.test" android:versionCode="{version}"/>"#
+            );
+            fs::write(
+                &path,
+                build_stored_zip(&[("AndroidManifest.xml", manifest.as_bytes())]),
+            )
+            .unwrap();
+            crate::sign::sign(&path, false);
         };
-        let pm=PackageManager::new();
+        let pm = PackageManager::new();
         write_version(1);
-        let installed=pm.install_app(&db,&layout,"default",&[&path]).unwrap();
-        let original=fs::read(&path).unwrap();
-        let save=layout.app_dir("org.example.test").unwrap().join("data/save");
-        fs::write(&save,b"saved").unwrap();
+        let installed = pm.install_app(&db, &layout, "default", &[&path]).unwrap();
+        let original = fs::read(&path).unwrap();
+        let save = layout
+            .app_dir("org.example.test")
+            .unwrap()
+            .join("data/save");
+        fs::write(&save, b"saved").unwrap();
         db.conn().execute_batch("PRAGMA foreign_keys=ON;
             CREATE TABLE parent(id INTEGER PRIMARY KEY);
             CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER fail_commit AFTER UPDATE ON applications BEGIN INSERT INTO child VALUES(1); END;").unwrap();
         write_version(2);
-        assert!(matches!(pm.update_app(&mut db,&layout,"default",&[&path]),Err(PackageError::Sqlite(_))));
-        assert_eq!(fs::read(&installed.installed_apks[0]).unwrap(),original);
-        assert_eq!(fs::read(save).unwrap(),b"saved");
-        assert_eq!(pm.get_app(&db,&layout,"org.example.test").unwrap().unwrap().version_code,1);
+        assert!(matches!(
+            pm.update_app(&mut db, &layout, "default", &[&path]),
+            Err(PackageError::Sqlite(_))
+        ));
+        assert_eq!(fs::read(&installed.installed_apks[0]).unwrap(), original);
+        assert_eq!(fs::read(save).unwrap(), b"saved");
+        assert_eq!(
+            pm.get_app(&db, &layout, "org.example.test")
+                .unwrap()
+                .unwrap()
+                .version_code,
+            1
+        );
     }
 
     #[test]
@@ -194,7 +226,12 @@ mod tests {
         crate::sign::sign(&split_v1, false);
 
         let res = pm
-            .install_app(&db, &layout, "default", &[base_v1.as_path(), split_v1.as_path()])
+            .install_app(
+                &db,
+                &layout,
+                "default",
+                &[base_v1.as_path(), split_v1.as_path()],
+            )
             .unwrap();
         assert_eq!(res.record.package_name, "com.anr.game");
         assert_eq!(res.record.version_code, 10);
@@ -229,7 +266,7 @@ mod tests {
         )
         .unwrap();
         crate::sign::sign(&base_v2, false);
-        assert!(parse_app_bundle(&[&base_v2,&split_v1]).is_err());
+        assert!(parse_app_bundle(&[&base_v2, &split_v1]).is_err());
         fs::write(
             &split_v1,
             build_stored_zip(&[
@@ -244,11 +281,19 @@ mod tests {
         .unwrap();
         crate::sign::sign(&split_v1, false);
         let upd_same = pm
-            .update_app(&mut db, &layout, "default", &[base_v2.as_path(), split_v1.as_path()])
+            .update_app(
+                &mut db,
+                &layout,
+                "default",
+                &[base_v2.as_path(), split_v1.as_path()],
+            )
             .unwrap();
         assert!(!upd_same.native_libs_changed);
         assert!(!upd_same.cache_invalidated);
-        assert!(TranslationCacheStore::new(&db, &layout).get(&key).unwrap().is_some());
+        assert!(TranslationCacheStore::new(&db, &layout)
+            .get(&key)
+            .unwrap()
+            .is_some());
 
         // Update v12 with CHANGED native lib -> cache MUST be invalidated
         let split_v2 = tmp.path().join("split_arm64_v2.apk");
@@ -279,15 +324,28 @@ mod tests {
         .unwrap();
         crate::sign::sign(&base_v3, false);
         let upd_changed = pm
-            .update_app(&mut db, &layout, "default", &[base_v3.as_path(), split_v2.as_path()])
+            .update_app(
+                &mut db,
+                &layout,
+                "default",
+                &[base_v3.as_path(), split_v2.as_path()],
+            )
             .unwrap();
         assert!(upd_changed.native_libs_changed);
         assert!(upd_changed.cache_invalidated);
-        assert!(TranslationCacheStore::new(&db, &layout).get(&key).unwrap().is_none());
+        assert!(TranslationCacheStore::new(&db, &layout)
+            .get(&key)
+            .unwrap()
+            .is_none());
 
         // Downgrade v11 < v12 must fail with DependencyOrCollision (4)
         let downgrade_err = pm
-            .update_app(&mut db, &layout, "default", &[base_v2.as_path(), split_v1.as_path()])
+            .update_app(
+                &mut db,
+                &layout,
+                "default",
+                &[base_v2.as_path(), split_v1.as_path()],
+            )
             .unwrap_err();
         assert_eq!(downgrade_err.exit_code(), ExitCode::DependencyOrCollision);
 
@@ -340,7 +398,10 @@ mod tests {
             )
             .unwrap();
         assert!(!asset_rec.cache_invalidated);
-        assert!(TranslationCacheStore::new(&db, &layout).get(&key).unwrap().is_some());
+        assert!(TranslationCacheStore::new(&db, &layout)
+            .get(&key)
+            .unwrap()
+            .is_some());
 
         // TranslationBackend update invalidates matching backend cache
         let be_rec = engine
@@ -356,7 +417,10 @@ mod tests {
             .unwrap();
         assert!(be_rec.cache_invalidated);
         assert_eq!(be_rec.invalidated_entries, 1);
-        assert!(TranslationCacheStore::new(&db, &layout).get(&key).unwrap().is_none());
+        assert!(TranslationCacheStore::new(&db, &layout)
+            .get(&key)
+            .unwrap()
+            .is_none());
 
         // PMS sync with local APK fallback
         let apk_dir = layout.app_dir("com.anr.local").unwrap().join("apk");
@@ -380,7 +444,13 @@ mod tests {
 
     fn build_minimal_axml(long_str: &str, version_code: u32) -> Vec<u8> {
         // Build ResStringPool (UTF-8) with: ["manifest", "package", "versionCode", "com.anr.axml", long_str]
-        let strs = ["manifest", "package", "versionCode", "com.anr.axml", long_str];
+        let strs = [
+            "manifest",
+            "package",
+            "versionCode",
+            "com.anr.axml",
+            long_str,
+        ];
         let mut str_data = Vec::new();
         let mut offsets = Vec::new();
         for s in &strs {
@@ -432,7 +502,7 @@ mod tests {
         elem.extend_from_slice(&elem_chunk_size.to_le_bytes());
         elem.extend_from_slice(&1u32.to_le_bytes()); // lineNumber
         elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // comment
-        // ResXMLTree_attrExt
+                                                               // ResXMLTree_attrExt
         elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
         elem.extend_from_slice(&0u32.to_le_bytes()); // name = "manifest"
         elem.extend_from_slice(&20u16.to_le_bytes()); // attributeStart
@@ -441,7 +511,7 @@ mod tests {
         elem.extend_from_slice(&0u16.to_le_bytes()); // idIndex
         elem.extend_from_slice(&0u16.to_le_bytes()); // classIndex
         elem.extend_from_slice(&0u16.to_le_bytes()); // styleIndex
-        // Attr 0: package="com.anr.axml"
+                                                     // Attr 0: package="com.anr.axml"
         elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
         elem.extend_from_slice(&1u32.to_le_bytes()); // name = "package"
         elem.extend_from_slice(&3u32.to_le_bytes()); // rawValue = "com.anr.axml"
@@ -449,7 +519,7 @@ mod tests {
         elem.push(0); // res0
         elem.push(0x03); // TYPE_STRING
         elem.extend_from_slice(&3u32.to_le_bytes()); // data = 3
-        // Attr 1: versionCode=42
+                                                     // Attr 1: versionCode=42
         elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
         elem.extend_from_slice(&2u32.to_le_bytes()); // name = "versionCode"
         elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // rawValue
@@ -473,14 +543,15 @@ mod tests {
         let long_str = "a".repeat(200);
         let axml = build_minimal_axml(&long_str, 42);
         let apk_bytes = build_stored_zip(&[("AndroidManifest.xml", &axml)]);
-        let parsed = apk::parse_metadata(&apk_bytes,String::new()).unwrap();
+        let parsed = apk::parse_metadata(&apk_bytes, String::new()).unwrap();
         assert_eq!(parsed.package_name, "com.anr.axml");
         assert_eq!(parsed.version_code, 42);
 
         // PM-07: my_package="evil" before package="com.good"
-        let xml = br#"<manifest my_package="com.evil" package="com.good" android:versionCode="7"/>"#;
+        let xml =
+            br#"<manifest my_package="com.evil" package="com.good" android:versionCode="7"/>"#;
         let apk_xml = build_stored_zip(&[("AndroidManifest.xml", xml)]);
-        let parsed_xml = apk::parse_metadata(&apk_xml,String::new()).unwrap();
+        let parsed_xml = apk::parse_metadata(&apk_xml, String::new()).unwrap();
         assert_eq!(parsed_xml.package_name, "com.good");
         assert_eq!(parsed_xml.version_code, 7);
     }
@@ -512,10 +583,16 @@ mod tests {
     #[test]
     fn adv_pm_04_spoofed_apk_sig_block_v2_in_entry_rejected() {
         let spoofed = build_stored_zip(&[
-            ("AndroidManifest.xml", br#"<manifest package="com.anr.spoof" android:versionCode="1"/>"#),
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.spoof" android:versionCode="1"/>"#,
+            ),
             ("assets/payload.bin", b"prefix-data-APK Sig Block 42-suffix"),
         ]);
-        assert!(matches!(extract_apk_signature(&spoofed), Err(PackageError::PolicyViolation(_))));
+        assert!(matches!(
+            extract_apk_signature(&spoofed),
+            Err(PackageError::PolicyViolation(_))
+        ));
     }
 
     #[test]
@@ -525,18 +602,27 @@ mod tests {
         let cert = b"CERT-ADV-05";
         let base_v1 = tmp.path().join("base_v1.apk");
         let original_bytes = build_stored_zip(&[
-            ("AndroidManifest.xml", br#"<manifest package="com.anr.atomic" android:versionCode="1"/>"#),
+            (
+                "AndroidManifest.xml",
+                br#"<manifest package="com.anr.atomic" android:versionCode="1"/>"#,
+            ),
             ("META-INF/CERT.RSA", cert),
         ]);
         fs::write(&base_v1, &original_bytes).unwrap();
-        crate::sign::sign(&base_v1, false); let original_bytes = fs::read(&base_v1).unwrap();
-        let inst = pm.install_app(&db, &layout, "default", &[base_v1.as_path()]).unwrap();
+        crate::sign::sign(&base_v1, false);
+        let original_bytes = fs::read(&base_v1).unwrap();
+        let inst = pm
+            .install_app(&db, &layout, "default", &[base_v1.as_path()])
+            .unwrap();
 
         let base_v2 = tmp.path().join("base_v2.apk");
         fs::write(
             &base_v2,
             build_stored_zip(&[
-                ("AndroidManifest.xml", br#"<manifest package="com.anr.atomic" android:versionCode="2"/>"#),
+                (
+                    "AndroidManifest.xml",
+                    br#"<manifest package="com.anr.atomic" android:versionCode="2"/>"#,
+                ),
                 ("META-INF/CERT.RSA", cert),
             ]),
         )
@@ -544,7 +630,12 @@ mod tests {
         crate::sign::sign(&base_v2, false);
         let missing_split = tmp.path().join("does_not_exist.apk");
         let err = pm
-            .update_app(&mut db, &layout, "default", &[base_v2.as_path(), missing_split.as_path()])
+            .update_app(
+                &mut db,
+                &layout,
+                "default",
+                &[base_v2.as_path(), missing_split.as_path()],
+            )
             .unwrap_err();
         let _ = err;
         assert_eq!(fs::read(&inst.installed_apks[0]).unwrap(), original_bytes);
@@ -560,7 +651,10 @@ mod tests {
         fs::write(
             &base_apk,
             build_stored_zip(&[
-                ("AndroidManifest.xml", br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#),
+                (
+                    "AndroidManifest.xml",
+                    br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#,
+                ),
                 ("META-INF/CERT.RSA", b"LEGIT-CERT"),
             ]),
         )
@@ -574,7 +668,10 @@ mod tests {
         fs::write(
             &base_apk,
             build_stored_zip(&[
-                ("AndroidManifest.xml", br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#),
+                (
+                    "AndroidManifest.xml",
+                    br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#,
+                ),
                 ("META-INF/CERT.RSA", b"ATTACKER-CERT"),
             ]),
         )
@@ -588,4 +685,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path="../../../tests/common/sign.rs"] mod sign;
+#[path = "../../../tests/common/sign.rs"]
+mod sign;
