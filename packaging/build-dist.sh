@@ -3,17 +3,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-DIST_DIR="${DIST_DIR:-/home/antigravity/dist}"
+DIST_DIR="${DIST_DIR:-${REPO_DIR}/dist}"
 VERSION="0.1.0"
 ARCH="amd64"
 
 echo "[build-dist] Repo: ${REPO_DIR}"
 echo "[build-dist] Output: ${DIST_DIR}"
 
+git -C "$REPO_DIR" diff --quiet HEAD -- || { echo "Commit tracked changes before packaging" >&2; exit 1; }
 mkdir -p "${DIST_DIR}"
 
 echo "[build-dist] Building release binaries (anr, anr-launcher, anr-su)..."
-cargo build --release --manifest-path "${REPO_DIR}/Cargo.toml" \
+cargo build --locked --release --manifest-path "${REPO_DIR}/Cargo.toml" \
   -p anr-cli -p launcher -p anr-su
 
 BIN_DIR="${REPO_DIR}/target/release"
@@ -42,6 +43,7 @@ install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${DEB_ROOT}/usr/share/appl
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.svg" "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/anr-launcher.svg"
 install -Dm0644 "${REPO_DIR}/crates/launcher/assets/Inter-OFL.txt" "${DEB_ROOT}/usr/share/doc/android-native-runtime/Inter-OFL.txt"
 
+install -Dm0644 "${REPO_DIR}/LICENSE" "${DEB_ROOT}/usr/share/doc/android-native-runtime/copyright"
 INSTALLED_KB="$(du -sk "${DEB_ROOT}/usr" | awk '{print $1}')"
 {
   cat "${SCRIPT_DIR}/deb/DEBIAN/control"
@@ -70,6 +72,7 @@ install -m 0644 "${SCRIPT_DIR}/anr-launcher.svg" "${BIN_STAGE}/anr-launcher.svg"
 install -m 0644 "${REPO_DIR}/README.md" "${BIN_STAGE}/README.md"
 install -m0644 "${REPO_DIR}/crates/launcher/assets/Inter-OFL.txt" "${BIN_STAGE}/Inter-OFL.txt"
 
+install -m0644 "${REPO_DIR}/LICENSE" "${BIN_STAGE}/LICENSE"
 BIN_TAR_OUT="${DIST_DIR}/${BIN_PKG_NAME}.tar.gz"
 tar -C "${STAGE_DIR}" -czf "${BIN_TAR_OUT}" "${BIN_PKG_NAME}"
 echo "[build-dist] Built ${BIN_TAR_OUT}"
@@ -77,16 +80,7 @@ echo "[build-dist] Built ${BIN_TAR_OUT}"
 # 3. Build source .tar.gz (excluding root target/, .git/, and any proprietary binaries/APKs)
 SRC_PKG_NAME="android-native-runtime-${VERSION}-src"
 SRC_TAR_OUT="${DIST_DIR}/${SRC_PKG_NAME}.tar.gz"
-REPO_BASE="$(basename "${REPO_DIR}")"
-tar -C "$(dirname "${REPO_DIR}")" \
-  --exclude="${REPO_BASE}/target" \
-  --exclude="${REPO_BASE}/.git" \
-  --exclude='*.apk' \
-  --exclude='*.apks' \
-  --exclude='*.xapk' \
-  --exclude='*.so' \
-  --transform="s|^${REPO_BASE}|${SRC_PKG_NAME}|" \
-  -czf "${SRC_TAR_OUT}" "${REPO_BASE}"
+git -C "$REPO_DIR" archive --format=tar.gz --prefix="${SRC_PKG_NAME}/" -o "$SRC_TAR_OUT" HEAD
 echo "[build-dist] Built ${SRC_TAR_OUT}"
 
 (

@@ -374,17 +374,19 @@ fn adv_pkg_01_packaging_metadata_and_script_hardening() {
     assert!(build_dist.contains("desktop-file-validate"));
     assert!(build_dist.contains("dpkg-deb --info"));
     assert!(build_dist.contains("dpkg-deb --contents"));
-    assert!(build_dist.contains("--exclude=\"${REPO_BASE}/target\""));
+    assert!(build_dist.contains("archive --format=tar.gz"));
+    assert!(build_dist.contains("-o \"$SRC_TAR_OUT\" HEAD"));
+    assert!(build_dist.contains("cargo build --locked"));
+    assert!(!build_dist.contains("/home/"));
     assert!(build_dist.contains("SHA256SUMS"));
 
     let desktop_path = repo_root.join("packaging/anr-launcher.desktop");
     assert!(desktop_path.is_file());
-    if let Ok(status) = std::process::Command::new("desktop-file-validate")
+    let status = std::process::Command::new("desktop-file-validate")
         .arg(&desktop_path)
         .status()
-    {
-        assert!(status.success(), "desktop-file-validate failed");
-    }
+        .expect("install desktop-file-utils");
+    assert!(status.success(), "desktop-file-validate failed");
 }
 
 #[test]

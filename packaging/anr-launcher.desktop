@@ -2,10 +2,10 @@
 Type=Application
 Name=Android Native Runtime
 GenericName=Android Compatibility Runtime
-Comment=Run Android games and applications natively on Linux x86-64
+Comment=Manage a local APK library and inspect experimental runtime tools
 Exec=/usr/bin/anr-launcher
 Icon=anr-launcher
-Categories=Game;System;Emulator;
+Categories=System;
 Terminal=false
 StartupNotify=true
 Keywords=Android;Gaming;Runtime;Emulator;
