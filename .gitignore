@@ -21,3 +21,4 @@ dist/
 *.p12
 *.key
 .env
+__pycache__/
