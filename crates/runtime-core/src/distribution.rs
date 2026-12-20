@@ -21,17 +21,16 @@ impl DistributionError {
 }
 
 /// Minimal headless Android distribution specification (`F-60`).
-/// Strips launcher/home/wallpaper/bootanim/telephony/bloat while retaining core Android
-/// runtime services and required system/auth/permission dialogs.
+/// Planning constraints only. A candidate still needs dependency and live compatibility checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MinimalDistributionSpec {
     pub retained_core_services: Vec<String>,
     pub preserved_ui_activities: Vec<String>,
-    pub stripped_components: Vec<String>,
+    pub removal_candidates: Vec<String>,
 }
 
 impl MinimalDistributionSpec {
-    pub const REQUIRED_CORE: [&'static str; 19] = [
+    pub const REQUIRED_CORE: [&'static str; 18] = [
         "init",
         "bionic",
         "art",
@@ -50,16 +49,12 @@ impl MinimalDistributionSpec {
         "input",
         "storage",
         "native_bridge",
-        "rootsvc",
     ];
 
-    pub const REQUIRED_DIALOGS: [&'static str; 3] = [
-        "system_dialogs",
-        "permission_prompts",
-        "auth_activities",
-    ];
+    pub const REQUIRED_DIALOGS: [&'static str; 3] =
+        ["system_dialogs", "permission_prompts", "auth_activities"];
 
-    pub const DEFAULT_STRIPPED: [&'static str; 7] = [
+    pub const REMOVAL_CANDIDATES: [&'static str; 7] = [
         "android_launcher",
         "home_screen",
         "wallpaper",
@@ -80,11 +75,7 @@ impl MinimalDistributionSpec {
             .iter()
             .map(String::as_str)
             .collect();
-        let stripped: BTreeSet<&str> = self
-            .stripped_components
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let stripped: BTreeSet<&str> = self.removal_candidates.iter().map(String::as_str).collect();
 
         for req in Self::REQUIRED_CORE {
             if !retained.contains(req) {
@@ -108,7 +99,7 @@ impl MinimalDistributionSpec {
             if retained.contains(s) || dialogs.contains(s) {
                 return Err(DistributionError::Validation {
                     message: format!(
-                        "stripped component '{s}' must not appear in retained components"
+                        "removal candidate '{s}' must not appear in retained components"
                     ),
                     exit_code: ExitCode::ValidationError,
                 });
@@ -123,8 +114,14 @@ impl Default for MinimalDistributionSpec {
     fn default() -> Self {
         Self {
             retained_core_services: Self::REQUIRED_CORE.iter().map(|s| s.to_string()).collect(),
-            preserved_ui_activities: Self::REQUIRED_DIALOGS.iter().map(|s| s.to_string()).collect(),
-            stripped_components: Self::DEFAULT_STRIPPED.iter().map(|s| s.to_string()).collect(),
+            preserved_ui_activities: Self::REQUIRED_DIALOGS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            removal_candidates: Self::REMOVAL_CANDIDATES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

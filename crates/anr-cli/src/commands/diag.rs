@@ -35,8 +35,6 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .map(PathBuf::from);
     let report = DiagnosticsEngine::generate_report(&profile_id, root_enabled, ext_gms.as_deref())?;
 
-    let retained_components = MinimalDistributionSpec::REQUIRED_CORE.to_vec();
-    let stripped_components = MinimalDistributionSpec::DEFAULT_STRIPPED.to_vec();
     let payload = json!({
         "profile_id": report.profile_id,
         "root_enabled": report.root_enabled,
@@ -79,8 +77,14 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
             "requested_mode": "minimal_headless",
             "headless": null,
             "minimal": null,
-            "retained_components": retained_components,
-            "stripped_components": stripped_components,
+            "retained_components": null,
+            "stripped_components": null,
+            "image_plan": {
+                "architecture":"x86_64",
+                "required": MinimalDistributionSpec::REQUIRED_CORE,
+                "preserve_dialogs": MinimalDistributionSpec::REQUIRED_DIALOGS,
+                "removal_candidates": MinimalDistributionSpec::REMOVAL_CANDIDATES
+            },
             "art": null,
             "bionic": null,
             "binder": null,

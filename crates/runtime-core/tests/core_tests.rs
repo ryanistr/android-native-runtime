@@ -354,6 +354,7 @@ fn policy_gate_blocks_spoofing_and_anticheat_bypass() {
 fn shared_runtime_daemon_lifecycle_sessions_and_idle_shutdown() {
     let mut daemon = SharedRuntimeDaemon::new(DaemonConfig {
         profile_id: "default".into(),
+        require_root_service: false,
         idle_timeout_secs: 300,
         max_crashes: 2,
     });
@@ -417,6 +418,7 @@ fn shared_runtime_daemon_lifecycle_sessions_and_idle_shutdown() {
 fn shared_runtime_daemon_crash_recovery_and_safe_mode() {
     let mut daemon = SharedRuntimeDaemon::new(DaemonConfig {
         profile_id: "rooted".into(),
+        require_root_service: true,
         idle_timeout_secs: 60,
         max_crashes: 2,
     });
@@ -441,11 +443,11 @@ fn shared_runtime_daemon_crash_recovery_and_safe_mode() {
 }
 
 #[test]
-fn minimal_distribution_spec_validates_retained_and_stripped_components() {
+fn minimal_distribution_spec_validates_retained_and_removal_candidates() {
     let spec = MinimalDistributionSpec::default();
     assert!(spec.validate().is_ok());
     assert!(spec
-        .stripped_components
+        .removal_candidates
         .contains(&"android_launcher".to_string()));
     assert!(spec
         .preserved_ui_activities
@@ -580,3 +582,22 @@ fn t5_m04_daemon_begin_stopping_from_initializing() {
 }
 
 
+
+#[test]
+fn clean_boot_model_does_not_require_a_superuser_service() {
+    assert!(!MinimalDistributionSpec::REQUIRED_CORE.contains(&"rootsvc"));
+    for require_root_service in [false,true] {
+        let mut model=SharedRuntimeDaemon::new(DaemonConfig{require_root_service,..Default::default()});
+        model.start_initializing().unwrap();
+        for svc in CoreService::ALL {
+            if svc!=CoreService::RootSvc {model.mark_service_ready(svc);}
+        }
+        assert_eq!(model.all_services_ready(),!require_root_service);
+        if require_root_service {
+            assert_eq!(model.missing_services(),vec![CoreService::RootSvc]);
+            assert!(model.finish_initializing().is_err());
+            model.mark_service_ready(CoreService::RootSvc);
+        }
+        model.finish_initializing().unwrap();
+    }
+}

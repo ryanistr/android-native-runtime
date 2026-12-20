@@ -152,6 +152,9 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert!(diag_val["android_runtime"]["headless"].is_null());
     assert!(diag_val["android_runtime"]["art"].is_null());
     assert_eq!(diag_val["android_runtime"]["available"], false);
+    assert!(diag_val["android_runtime"]["stripped_components"].is_null());
+    assert!(diag_val["android_runtime"]["retained_components"].is_null());
+    assert_eq!(diag_val["android_runtime"]["image_plan"]["architecture"], "x86_64");
     assert_eq!(diag_val["fps_limit"], 120);
 
     let (code, bench_val, _) = h.run_anr_json(&["bench"]);

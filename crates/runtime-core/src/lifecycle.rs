@@ -256,6 +256,8 @@ impl CoreService {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonConfig {
+    #[serde(default)]
+    pub require_root_service: bool,
     pub profile_id: String,
     pub idle_timeout_secs: u64,
     pub max_crashes: u32,
@@ -264,6 +266,7 @@ pub struct DaemonConfig {
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
+            require_root_service: false,
             profile_id: "default".to_string(),
             idle_timeout_secs: 300,
             max_crashes: 2,
@@ -372,12 +375,13 @@ impl SharedRuntimeDaemon {
         CoreService::ALL
             .iter()
             .copied()
+            .filter(|s| *s != CoreService::RootSvc || (self.config.require_root_service && !self.root_disabled))
             .filter(|s| !self.ready_services.contains(s))
             .collect()
     }
 
     pub fn all_services_ready(&self) -> bool {
-        self.ready_services.len() == CoreService::ALL.len()
+        self.missing_services().is_empty()
     }
 
     pub fn finish_initializing(&mut self) -> Result<(), LifecycleError> {
