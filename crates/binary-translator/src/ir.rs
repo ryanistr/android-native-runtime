@@ -96,7 +96,11 @@ fn decode_word(pc: u64, word: u32) -> Result<IrOp, DecodeError> {
     }
     // MOVZ Xd/Wd, #imm16, LSL #(hw*16)
     if (word & 0x7F80_0000) == 0x5280_0000 {
+        let sf = (word >> 31) & 1;
         let hw = ((word >> 21) & 0x3) as u64;
+        if sf == 0 && hw >= 2 {
+            return Err(DecodeError::UnsupportedInstruction { pc, word });
+        }
         let imm16 = ((word >> 5) & 0xFFFF) as u64;
         let rd = (word & 0x1F) as u8;
         return Ok(IrOp::MovImm {
@@ -250,10 +254,16 @@ impl SimulatedCpuState {
                     rn,
                     byte_offset,
                 } => {
-                    let addr = self.base_addr(rn).wrapping_add(byte_offset) as usize;
-                    if let Some(slice) = self.memory.get(addr..addr + 8) {
-                        let val = u64::from_le_bytes(slice.try_into().unwrap());
-                        self.write_reg(rt, val);
+                    if let Some((start, end)) = self
+                        .base_addr(rn)
+                        .checked_add(byte_offset)
+                        .and_then(|a| usize::try_from(a).ok())
+                        .and_then(|a| a.checked_add(8).map(|e| (a, e)))
+                    {
+                        if let Some(slice) = self.memory.get(start..end) {
+                            let val = u64::from_le_bytes(slice.try_into().unwrap());
+                            self.write_reg(rt, val);
+                        }
                     }
                 }
                 IrOp::StrUoff {
@@ -261,10 +271,16 @@ impl SimulatedCpuState {
                     rn,
                     byte_offset,
                 } => {
-                    let addr = self.base_addr(rn).wrapping_add(byte_offset) as usize;
-                    let val = self.read_reg(rt).to_le_bytes();
-                    if let Some(slice) = self.memory.get_mut(addr..addr + 8) {
-                        slice.copy_from_slice(&val);
+                    if let Some((start, end)) = self
+                        .base_addr(rn)
+                        .checked_add(byte_offset)
+                        .and_then(|a| usize::try_from(a).ok())
+                        .and_then(|a| a.checked_add(8).map(|e| (a, e)))
+                    {
+                        let val = self.read_reg(rt).to_le_bytes();
+                        if let Some(slice) = self.memory.get_mut(start..end) {
+                            slice.copy_from_slice(&val);
+                        }
                     }
                 }
                 IrOp::Branch { target_va, link } => {

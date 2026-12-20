@@ -79,10 +79,19 @@ impl PromptBroker {
             created_at: Utc::now().to_rfc3339(),
         };
 
+        const MAX_PENDING_PROMPTS: usize = 64;
+        const MAX_PROMPT_TIMEOUT: Duration = Duration::from_secs(3600);
+
         let mut guard = self
             .state
             .lock()
             .map_err(|_| RootManagerError::Prompt("prompt broker lock poisoned".into()))?;
+
+        if guard.pending.len() >= MAX_PENDING_PROMPTS {
+            return Err(RootManagerError::Prompt(
+                "too many pending root prompts".to_string(),
+            ));
+        }
 
         guard.pending.insert(
             request_id.clone(),
@@ -92,7 +101,10 @@ impl PromptBroker {
             },
         );
 
-        let deadline = Instant::now() + timeout;
+        let effective_timeout = timeout.min(MAX_PROMPT_TIMEOUT);
+        let deadline = Instant::now()
+            .checked_add(effective_timeout)
+            .unwrap_or_else(Instant::now);
         loop {
             if let Some(entry) = guard.pending.get(&request_id) {
                 if let Some(res) = entry.resolution.clone() {

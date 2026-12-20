@@ -180,8 +180,11 @@ impl GamepadStickToSwipe {
 
     /// Translate normalized stick axes `[-1.0, 1.0]` into a touch point, or `None` inside deadzone.
     pub fn translate_axes(&self, axis_x: f32, axis_y: f32) -> Option<TouchTarget> {
+        if !axis_x.is_finite() || !axis_y.is_finite() {
+            return None;
+        }
         let mag = (axis_x * axis_x + axis_y * axis_y).sqrt();
-        if mag < self.deadzone {
+        if !mag.is_finite() || mag == 0.0 || mag < self.deadzone {
             return None;
         }
         let clamped_mag = mag.min(1.0);
@@ -394,5 +397,19 @@ mod tests {
             limiter.sleep_duration_for_elapsed(Duration::from_millis(20)),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn adv_ib_01_zero_deadzone_and_non_finite_axes() {
+        let stick = GamepadStickToSwipe::new(
+            GamepadStick::Left,
+            TouchTarget::new(0.5, 0.5).unwrap(),
+            0.2,
+            0.0,
+        )
+        .unwrap();
+        assert!(stick.translate_axes(0.0, 0.0).is_none());
+        assert!(stick.translate_axes(f32::INFINITY, 0.0).is_none());
+        assert!(stick.translate_axes(f32::NAN, 0.5).is_none());
     }
 }

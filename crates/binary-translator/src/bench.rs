@@ -130,14 +130,18 @@ pub fn run_deterministic_benchmarks(active_profile: &str) -> Result<BenchmarkRep
         .translate_elf("com.anr.bench", &elf, &cache)
         .map_err(|e| e.to_string())?;
     let cold_jit_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
-    assert!(!cold_out.cache_hit);
+    if cold_out.cache_hit {
+        return Err("expected cold miss on initial benchmark translation".to_string());
+    }
 
     let t_warm = Instant::now();
     let warm_out = jit
         .translate_elf("com.anr.bench", &elf, &cache)
         .map_err(|e| e.to_string())?;
     let warm_cache_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
-    assert!(warm_out.cache_hit);
+    if !warm_out.cache_hit {
+        return Err("expected warm cache hit on second benchmark translation".to_string());
+    }
 
     let aot = HybridTranslator::new(TranslatorConfig {
         backend: TranslationBackend::HybridAot,

@@ -82,13 +82,19 @@ impl CliContext {
         if !root_cfg_existed {
             root_cfg.default_prompt_action = RootDecision::Deny;
         }
+        let mut needs_save = !root_cfg_existed;
         {
             let pm = ProfileManager::new(&mut db, &layout);
             if let Some(active) = pm.get_active_profile()? {
-                root_cfg.active_profile = active.id;
+                if root_cfg.active_profile != active.id {
+                    root_cfg.active_profile = active.id;
+                    needs_save = true;
+                }
             }
         }
-        root_cfg.save(&root_cfg_path)?;
+        if needs_save {
+            root_cfg.save(&root_cfg_path)?;
+        }
 
         let hw_cfg_path = RuntimeHardwareConfig::default_path(&layout);
         let hw_cfg = RuntimeHardwareConfig::load_or_default(&hw_cfg_path)?;
@@ -125,6 +131,15 @@ pub fn resolve_storage_layout() -> StorageLayout {
         }
     }
     StorageLayout::default_root()
+}
+
+pub fn resolve_socket_path(layout: &StorageLayout) -> PathBuf {
+    if let Ok(anr_dir) = std::env::var("ANR_DATA_DIR") {
+        if !anr_dir.trim().is_empty() {
+            return layout.runtime_dir().join("rootsvc.sock");
+        }
+    }
+    runtime_core::proto::host_socket_path()
 }
 
 /// Idempotently seeds both `default` (`root_enabled=false`, `active=true` if no active)

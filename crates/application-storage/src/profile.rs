@@ -258,11 +258,31 @@ impl<'a> ProfileManager<'a> {
             .ok_or_else(|| ProfileError::NotFound(id.to_string()))?;
 
         let tx = self.db.conn_mut().transaction()?;
+        tx.execute("DELETE FROM modules WHERE profile_id = ?1", params![id])?;
+        tx.execute("DELETE FROM root_policies WHERE profile_id = ?1", params![id])?;
+        tx.execute("DELETE FROM audit_logs WHERE profile_id = ?1", params![id])?;
+        tx.execute("DELETE FROM snapshots WHERE profile_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM translation_cache WHERE package_name IN (SELECT package_name FROM applications WHERE profile_id = ?1)",
+            params![id],
+        )?;
+        tx.execute("DELETE FROM applications WHERE profile_id = ?1", params![id])?;
         tx.execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
         if existing.active {
-            tx.execute("UPDATE profiles SET active = 1 WHERE id = 'default'", [])?;
+            let updated = tx.execute("UPDATE profiles SET active = 1 WHERE id = 'default'", [])?;
+            if updated == 0 {
+                tx.execute(
+                    "UPDATE profiles SET active = 1 WHERE id = (SELECT id FROM profiles ORDER BY created_at ASC LIMIT 1)",
+                    [],
+                )?;
+            }
         }
         tx.commit()?;
+
+        let prof_dir = self.layout.profile_dir(id)?;
+        if prof_dir.exists() {
+            fs::remove_dir_all(&prof_dir)?;
+        }
         Ok(())
     }
 }

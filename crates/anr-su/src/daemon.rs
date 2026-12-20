@@ -9,10 +9,65 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+const IPC_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if buf.len() + take > max_bytes {
+                reader.consume(take);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC line exceeds maximum allowed size",
+                ));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        } else {
+            let len = available.len();
+            if buf.len() + len > max_bytes {
+                reader.consume(len);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC line exceeds maximum allowed size",
+                ));
+            }
+            buf.extend_from_slice(available);
+            reader.consume(len);
+        }
+    }
+    let s = String::from_utf8(buf)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(Some(s))
+}
 
 /// Linux `SO_PEERCRED` peer process identity (`pid`, `uid`, `gid`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +112,7 @@ pub struct RootSvcDaemon {
     listener: UnixListener,
     allowed_uid: Option<u32>,
     shutdown: Arc<AtomicBool>,
+    active_conns: Arc<AtomicUsize>,
 }
 
 impl RootSvcDaemon {
@@ -70,6 +126,9 @@ impl RootSvcDaemon {
         if let Some(parent) = listen_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
+                if parent != Path::new("/tmp") && parent != Path::new("/var/tmp") {
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
             }
         }
         if listen_path.exists() {
@@ -88,6 +147,7 @@ impl RootSvcDaemon {
             listener,
             allowed_uid: Some(current_uid),
             shutdown: Arc::new(AtomicBool::new(false)),
+            active_conns: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -113,10 +173,20 @@ impl RootSvcDaemon {
         while !self.shutdown.load(Ordering::SeqCst) {
             match self.listener.accept() {
                 Ok((stream, _)) => {
+                    let prev = self.active_conns.fetch_add(1, Ordering::SeqCst);
+                    if prev >= MAX_CONCURRENT_CONNECTIONS {
+                        self.active_conns.fetch_sub(1, Ordering::SeqCst);
+                        drop(stream);
+                        continue;
+                    }
                     let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
                     let upstream = self.upstream_path.clone();
                     let allowed_uid = self.allowed_uid;
+                    let guard = ActiveConnGuard(Arc::clone(&self.active_conns));
                     thread::spawn(move || {
+                        let _guard = guard;
                         let _ = handle_daemon_connection(stream, &upstream, allowed_uid);
                     });
                 }
@@ -150,7 +220,7 @@ fn handle_daemon_connection(
 ) -> Result<(), AnrSuError> {
     let creds = read_peer_credentials(&stream)?;
     if let Some(expected_uid) = allowed_uid {
-        if creds.uid != expected_uid && creds.uid != 0 {
+        if creds.uid != expected_uid {
             let err_resp = JsonRpcResponse::err(
                 RpcId::Number(0),
                 -32003,
@@ -170,14 +240,27 @@ fn handle_daemon_connection(
     let reader_stream = stream.try_clone()?;
     let mut reader = BufReader::new(reader_stream);
     let client = SuClient::new(upstream_path);
-    let mut line = String::new();
+    let host_euid = unsafe { libc::geteuid() };
 
     loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
+        let line = match read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let err_resp = JsonRpcResponse::err(
+                    RpcId::Number(0),
+                    -32600,
+                    format!("invalid or oversized request frame: {e}"),
+                    None,
+                );
+                let encoded = encode_line(&err_resp)?;
+                let _ = stream.write_all(encoded.as_bytes());
+                let _ = stream.flush();
+                break;
+            }
+            Err(e) => return Err(AnrSuError::Ipc(e)),
+        };
+
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -185,9 +268,9 @@ fn handle_daemon_connection(
 
         let response = match decode_line::<JsonRpcRequest>(trimmed) {
             Ok(mut req) => {
-                // For su.authorize, if uid in params was 0/unspecified or doesn't match non-root peer,
-                // preserve peer UID integrity when peer is non-root.
-                if matches!(req.parsed_method(), Ok(RpcMethod::SuAuthorize)) && creds.uid != 0 {
+                if matches!(req.parsed_method(), Ok(RpcMethod::SuAuthorize))
+                    && (allowed_uid.is_none() || creds.uid != host_euid)
+                {
                     if let Ok(mut auth_req) =
                         serde_json::from_value::<SuAuthorizeRequest>(req.params.clone())
                     {

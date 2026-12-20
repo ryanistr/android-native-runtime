@@ -156,7 +156,7 @@ impl RuntimeHardwareConfig {
             .resolution
             .split_once('x')
             .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-            .unwrap_or((1920, 1080));
+            .unwrap_or((0, 0));
         let gpu = if self.gpu_selection == "auto" || self.gpu_selection.is_empty() {
             GpuSelection::Auto
         } else {
@@ -165,9 +165,9 @@ impl RuntimeHardwareConfig {
         GraphicsConfig {
             api: self.parse_graphics_api(),
             gpu,
-            width: width.max(320),
-            height: height.max(240),
-            dpi: self.dpi.max(120),
+            width,
+            height,
+            dpi: self.dpi,
             ..Default::default()
         }
     }
@@ -382,6 +382,14 @@ impl LauncherState {
             prompt_remember: true,
         };
         state.refresh_all()?;
+        if state.rootsvc_reachable && !state.root_cfg.safe_mode {
+            if state.daemon.start_initializing().is_ok() {
+                for svc in CoreService::ALL {
+                    state.daemon.mark_service_ready(svc);
+                }
+                let _ = state.daemon.finish_initializing();
+            }
+        }
         Ok(state)
     }
 
@@ -723,6 +731,7 @@ impl LauncherState {
     }
 
     pub fn generate_desktop_shortcut(&mut self, pkg: &str) -> Result<PathBuf, LauncherError> {
+        application_storage::layout::validate_safe_segment(pkg, "package_name")?;
         let apps_dir = std::env::var("XDG_DATA_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -747,8 +756,20 @@ impl LauncherState {
     // --- F-49 Runtime & Performance Config ---
 
     pub fn save_hardware_config(&mut self) -> Result<(), LauncherError> {
-        // Validate FPS limit via input-bridge and graphics config via graphics-bridge
+        // Validate FPS limit via input-bridge, CPU/memory bounds, and graphics config via graphics-bridge
         let _limiter = FpsLimiter::new(self.hw_cfg.fps_limit)?;
+        if !(1..=128).contains(&self.hw_cfg.cpu_cores) {
+            return Err(LauncherError::Validation(format!(
+                "cpu_cores {} out of supported range 1..=128",
+                self.hw_cfg.cpu_cores
+            )));
+        }
+        if !(256..=262_144).contains(&self.hw_cfg.memory_mb) {
+            return Err(LauncherError::Validation(format!(
+                "memory_mb {} out of supported range 256..=262144",
+                self.hw_cfg.memory_mb
+            )));
+        }
         let gfx = self.hw_cfg.to_graphics_config();
         if let Err(e) = gfx.validate() {
             return Err(LauncherError::Validation(e.to_string()));

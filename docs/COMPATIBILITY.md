@@ -28,3 +28,32 @@ In a Linux `x86_64` container:
 - **`MEETS_STRONG_INTEGRITY`** cannot be satisfied without certified Android hardware.
 - **`MEETS_DEVICE_INTEGRITY`** typically fails in uncertified container builds.
 - Rooted profiles (`profiles/rooted/`) are explicitly expected to trigger root-detection checks in integrity-sensitive titles; users should use the `default` unrooted profile for unmodified compatibility testing.
+
+## 4. Real Open-Source Game APK Import & Launch Test (F-Droid, DevBox VM)
+
+We tested importing and launching a real open-source Android game APK from F-Droid (no Google account required) using `target/release/anr` with an isolated temporary `ANR_DATA_DIR`:
+
+- **Test APK:** Simon Tatham's Puzzles (`name.boyle.chris.sgtpuzzles_149.apk`, 10.0 MiB, downloaded from `https://f-droid.org/repo/name.boyle.chris.sgtpuzzles_149.apk`)
+- **Parsed Metadata (`anr app install` / `anr app list`):**
+  - `package_name`: `name.boyle.chris.sgtpuzzles`
+  - `version_name`: `2025-09-12-1919-23762278-fdroid`
+  - `version_code`: `149`
+  - `abi`: `arm64-v8a` (12 native `.so` libraries indexed across `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`, including `libpuzzles.so`, `libpuzzlesgen.so`, and `libandroidx.graphics.path.so`)
+  - `sig_sha256`: `127e68a1e7543644c1562881cf3733c23b406e6e30a9992cba77e6969a9f76ff`
+- **Runtime & Launch (`anr runtime start` -> `anr app launch` -> `anr runtime stop`):**
+  - Shared runtime daemon started cleanly in the `default` unrooted profile (`root_enabled: false`, `safe_mode: false`).
+  - `anr app launch name.boyle.chris.sgtpuzzles --json` returned `launched: true`, `abi: "arm64-v8a"`, `cache_hit: false`, `cache_key: "6acdb505c5433cd9c00064c590b40a582c8711bb6927fa25bee113411c5829a3"`, `translated_bytes: 17`, and populated `applications/name.boyle.chris.sgtpuzzles/translated/<cache_key>.{bin,sha256}` plus `translation_cache_stats.json`.
+  - `anr runtime stop --json` cleanly stopped the daemon.
+
+### What Works on This DevBox VM vs. Full Linux Desktop Host
+
+| Capability | DevBox VM Status | Full Linux Desktop Host Requirement |
+| :--- | :--- | :--- |
+| Binary AXML `AndroidManifest.xml` parsing (`package_name`, `versionCode`, `versionName`) | **Verified** | — |
+| APK v1/v2 signature verification & unmodified `base.apk` preservation | **Verified** | — |
+| Native `.so` ABI indexing & SHA-256 inventory (`native-libs.json`) | **Verified** | — |
+| Isolated persistent app storage (`applications/<pkg>/`) & `state.db` | **Verified** | — |
+| `translation-cache` population & stats tracking | **Verified** | — |
+| Shared runtime daemon lifecycle & `anr` / `anr-launcher` (`Xvfb :99`) orchestration | **Verified** | — |
+| Live Android `Activity` / `SurfaceFlinger` / ART UI frame rendering | **Requires Host Runtime** | Full Android container / Waydroid with KVM, `/dev/binder` (`binder_linux`), `/dev/dri` DRM render node, and Wayland/X11 GPU compositor |
+

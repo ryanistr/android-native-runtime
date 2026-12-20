@@ -11,7 +11,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
         "install" => cmd_install(&args[1..], json_mode),
-        "list" => cmd_list(json_mode),
+        "list" => cmd_list(&args[1..], json_mode),
         "enable" => cmd_toggle(&args[1..], true, json_mode),
         "disable" => cmd_toggle(&args[1..], false, json_mode),
         "remove" => cmd_remove(&args[1..], json_mode),
@@ -25,6 +25,12 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
 }
 
 fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if args.len() > 1 {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{}' in anr module install <zip>",
+            args[1]
+        )));
+    }
     let zip_arg = args
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr module install <zip>".to_string()))?;
@@ -55,7 +61,12 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_list(json_mode: bool) -> Result<(), CliError> {
+fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr module list"
+        )));
+    }
     let ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
     let registry = ModuleRegistry::new();
@@ -74,6 +85,12 @@ fn cmd_list(json_mode: bool) -> Result<(), CliError> {
 
 fn cmd_toggle(args: &[String], enabled: bool, json_mode: bool) -> Result<(), CliError> {
     let verb = if enabled { "enable" } else { "disable" };
+    if args.len() > 1 {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{}' in anr module {verb} <id>",
+            args[1]
+        )));
+    }
     let id = args
         .first()
         .ok_or_else(|| CliError::Validation(format!("usage: anr module {verb} <id>")))?;

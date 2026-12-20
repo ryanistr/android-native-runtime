@@ -12,7 +12,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
         "create" => cmd_create(&args[1..], json_mode),
-        "list" => cmd_list(json_mode),
+        "list" => cmd_list(&args[1..], json_mode),
         "rollback" => cmd_rollback(&args[1..], json_mode),
         "" => Err(CliError::Validation(
             "missing snapshot subcommand (create|list|rollback)".to_string(),
@@ -84,7 +84,12 @@ fn cmd_create(args: &[String], json_mode: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_list(json_mode: bool) -> Result<(), CliError> {
+fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr snapshot list"
+        )));
+    }
     let ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
     let snapshots = SnapshotStore::new(&ctx.db).list_snapshots(&profile_id)?;

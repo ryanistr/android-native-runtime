@@ -14,7 +14,6 @@ struct CliArgs {
     socket_path: Option<PathBuf>,
     command: String,
     args: Vec<String>,
-    no_sandbox: bool,
 }
 
 fn print_usage() {
@@ -28,7 +27,6 @@ fn print_usage() {
          \x20 --package <PKG>     Calling Android package name (default: \"com.android.shell\")\n\
          \x20 --uid <UID>         Calling UID (default: current euid)\n\
          \x20 --socket <PATH>     Override rootsvc UDS path\n\
-         \x20 --no-sandbox        Skip seccomp/cap-drop (for unprivileged host tests)\n\
          \x20 -c <CMD>            Execute command via /bin/sh -c\n\
          \x20 -h, --help          Show this help\n\
          \x20 -V, --version       Show version",
@@ -41,7 +39,6 @@ fn parse_args() -> Result<Option<CliArgs>, AnrSuError> {
     let mut package_name = "com.android.shell".to_string();
     let mut uid = unsafe { libc::geteuid() };
     let mut socket_path: Option<PathBuf> = None;
-    let mut no_sandbox = false;
     let mut shell_cmd: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
 
@@ -89,7 +86,9 @@ fn parse_args() -> Result<Option<CliArgs>, AnrSuError> {
                 socket_path = Some(PathBuf::from(s));
             }
             "--no-sandbox" => {
-                no_sandbox = true;
+                return Err(AnrSuError::PolicyDenied(
+                    "--no-sandbox is disabled by security policy".into(),
+                ));
             }
             "-c" => {
                 i += 1;
@@ -133,7 +132,6 @@ fn parse_args() -> Result<Option<CliArgs>, AnrSuError> {
         socket_path,
         command,
         args,
-        no_sandbox,
     }))
 }
 
@@ -153,6 +151,14 @@ fn run() -> Result<i32, AnrSuError> {
         format!("{} {}", cli.command, cli.args.join(" "))
     };
 
+    let caller_euid = unsafe { libc::geteuid() };
+    if caller_euid != 0 && cli.uid != caller_euid {
+        return Err(AnrSuError::PolicyDenied(format!(
+            "unprivileged caller (uid {caller_euid}) cannot spoof --uid {}",
+            cli.uid
+        )));
+    }
+
     let auth_req = SuAuthorizeRequest {
         profile_id: cli.profile_id,
         package_name: cli.package_name,
@@ -166,11 +172,7 @@ fn run() -> Result<i32, AnrSuError> {
     }
 
     let mut exec_cfg = SuExecConfig::new(cli.command, cli.args);
-    if cli.no_sandbox {
-        exec_cfg.sandbox.drop_caps.clear();
-        exec_cfg.sandbox.no_new_privs = false;
-        exec_cfg.sandbox.blocked_syscalls.clear();
-    } else if unsafe { libc::geteuid() } != 0 {
+    if caller_euid != 0 {
         exec_cfg.sandbox.drop_caps.clear();
     }
 

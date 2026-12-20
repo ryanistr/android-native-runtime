@@ -304,4 +304,210 @@ mod tests {
         assert_eq!(sync_report.added, vec!["com.anr.local".to_string()]);
         let _ = PathBuf::from(tmp.path());
     }
+
+    fn build_minimal_axml(long_str: &str, version_code: u32) -> Vec<u8> {
+        // Build ResStringPool (UTF-8) with: ["manifest", "package", "versionCode", "com.anr.axml", long_str]
+        let strs = ["manifest", "package", "versionCode", "com.anr.axml", long_str];
+        let mut str_data = Vec::new();
+        let mut offsets = Vec::new();
+        for s in &strs {
+            offsets.push(str_data.len() as u32);
+            let char_len = s.chars().count();
+            let byte_len = s.len();
+            if char_len >= 0x80 {
+                str_data.push(0x80 | ((char_len >> 8) as u8));
+                str_data.push((char_len & 0xff) as u8);
+            } else {
+                str_data.push(char_len as u8);
+            }
+            if byte_len >= 0x80 {
+                str_data.push(0x80 | ((byte_len >> 8) as u8));
+                str_data.push((byte_len & 0xff) as u8);
+            } else {
+                str_data.push(byte_len as u8);
+            }
+            str_data.extend_from_slice(s.as_bytes());
+            str_data.push(0);
+        }
+        while str_data.len() % 4 != 0 {
+            str_data.push(0);
+        }
+
+        let pool_header_size = 28u16;
+        let strings_start = pool_header_size as u32 + (strs.len() as u32) * 4;
+        let pool_chunk_size = strings_start + str_data.len() as u32;
+        let mut pool = Vec::new();
+        pool.extend_from_slice(&0x0001u16.to_le_bytes()); // RES_STRING_POOL_TYPE
+        pool.extend_from_slice(&pool_header_size.to_le_bytes());
+        pool.extend_from_slice(&pool_chunk_size.to_le_bytes());
+        pool.extend_from_slice(&(strs.len() as u32).to_le_bytes()); // stringCount
+        pool.extend_from_slice(&0u32.to_le_bytes()); // styleCount
+        pool.extend_from_slice(&(1u32 << 8).to_le_bytes()); // UTF8_FLAG
+        pool.extend_from_slice(&strings_start.to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes()); // stylesStart
+        for off in offsets {
+            pool.extend_from_slice(&off.to_le_bytes());
+        }
+        pool.extend_from_slice(&str_data);
+
+        // RES_XML_START_ELEMENT_TYPE (0x0102) for <manifest package="com.anr.axml" versionCode=version_code>
+        let attr_count = 2u16;
+        let elem_chunk_size = 16u32 + 20u32 + (attr_count as u32) * 20u32;
+        let mut elem = Vec::new();
+        elem.extend_from_slice(&0x0102u16.to_le_bytes());
+        elem.extend_from_slice(&16u16.to_le_bytes());
+        elem.extend_from_slice(&elem_chunk_size.to_le_bytes());
+        elem.extend_from_slice(&1u32.to_le_bytes()); // lineNumber
+        elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // comment
+        // ResXMLTree_attrExt
+        elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
+        elem.extend_from_slice(&0u32.to_le_bytes()); // name = "manifest"
+        elem.extend_from_slice(&20u16.to_le_bytes()); // attributeStart
+        elem.extend_from_slice(&20u16.to_le_bytes()); // attributeSize
+        elem.extend_from_slice(&attr_count.to_le_bytes());
+        elem.extend_from_slice(&0u16.to_le_bytes()); // idIndex
+        elem.extend_from_slice(&0u16.to_le_bytes()); // classIndex
+        elem.extend_from_slice(&0u16.to_le_bytes()); // styleIndex
+        // Attr 0: package="com.anr.axml"
+        elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
+        elem.extend_from_slice(&1u32.to_le_bytes()); // name = "package"
+        elem.extend_from_slice(&3u32.to_le_bytes()); // rawValue = "com.anr.axml"
+        elem.extend_from_slice(&8u16.to_le_bytes()); // size
+        elem.push(0); // res0
+        elem.push(0x03); // TYPE_STRING
+        elem.extend_from_slice(&3u32.to_le_bytes()); // data = 3
+        // Attr 1: versionCode=42
+        elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // ns
+        elem.extend_from_slice(&2u32.to_le_bytes()); // name = "versionCode"
+        elem.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // rawValue
+        elem.extend_from_slice(&8u16.to_le_bytes()); // size
+        elem.push(0); // res0
+        elem.push(0x10); // TYPE_INT_DEC
+        elem.extend_from_slice(&version_code.to_le_bytes());
+
+        let total_size = 8u32 + pool.len() as u32 + elem.len() as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0003u16.to_le_bytes()); // RES_XML_TYPE
+        out.extend_from_slice(&8u16.to_le_bytes());
+        out.extend_from_slice(&total_size.to_le_bytes());
+        out.extend_from_slice(&pool);
+        out.extend_from_slice(&elem);
+        out
+    }
+
+    #[test]
+    fn adv_pm_02_binary_axml_version_code_varint_and_xml_boundary() {
+        let long_str = "a".repeat(200);
+        let axml = build_minimal_axml(&long_str, 42);
+        let apk_bytes = build_stored_zip(&[("AndroidManifest.xml", &axml)]);
+        let parsed = parse_apk_bytes(&apk_bytes).unwrap();
+        assert_eq!(parsed.package_name, "com.anr.axml");
+        assert_eq!(parsed.version_code, 42);
+
+        // PM-07: my_package="evil" before package="com.good"
+        let xml = br#"<manifest my_package="com.evil" package="com.good" android:versionCode="7"/>"#;
+        let apk_xml = build_stored_zip(&[("AndroidManifest.xml", xml)]);
+        let parsed_xml = parse_apk_bytes(&apk_xml).unwrap();
+        assert_eq!(parsed_xml.package_name, "com.good");
+        assert_eq!(parsed_xml.version_code, 7);
+    }
+
+    #[test]
+    fn adv_pm_03_manifest_mf_sha256_base64_and_path_traversal() {
+        let bad_digest_apk = build_stored_zip(&[
+            ("AndroidManifest.xml", br#"<manifest package="com.anr.mf" android:versionCode="1"/>"#),
+            ("lib/arm64-v8a/libgame.so", b"REAL-SO"),
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\n\nName: lib/arm64-v8a/libgame.so\nSHA-256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+            ),
+        ]);
+        let err = extract_apk_signature(&bad_digest_apk).unwrap_err();
+        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
+
+        let abs_path_apk = build_stored_zip(&[
+            ("AndroidManifest.xml", br#"<manifest package="com.anr.mf2" android:versionCode="1"/>"#),
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\n\nName: /etc/passwd\nSHA-256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+            ),
+        ]);
+        let err2 = extract_apk_signature(&abs_path_apk).unwrap_err();
+        assert_eq!(err2.exit_code(), ExitCode::PolicyViolation);
+    }
+
+    #[test]
+    fn adv_pm_04_spoofed_apk_sig_block_v2_in_entry_rejected() {
+        let spoofed = build_stored_zip(&[
+            ("AndroidManifest.xml", br#"<manifest package="com.anr.spoof" android:versionCode="1"/>"#),
+            ("assets/payload.bin", b"prefix-data-APK Sig Block 42-suffix"),
+        ]);
+        let sig = extract_apk_signature(&spoofed).unwrap();
+        assert_ne!(sig.source, "APK_SIG_BLOCK_V2");
+        assert!(!sig.verified);
+    }
+
+    #[test]
+    fn adv_pm_05_update_app_preserves_apks_on_missing_split() {
+        let (tmp, layout, mut db) = setup_env();
+        let pm = PackageManager::new();
+        let cert = b"CERT-ADV-05";
+        let base_v1 = tmp.path().join("base_v1.apk");
+        let original_bytes = build_stored_zip(&[
+            ("AndroidManifest.xml", br#"<manifest package="com.anr.atomic" android:versionCode="1"/>"#),
+            ("META-INF/CERT.RSA", cert),
+        ]);
+        fs::write(&base_v1, &original_bytes).unwrap();
+        let inst = pm.install_app(&db, &layout, "default", &[base_v1.as_path()]).unwrap();
+
+        let base_v2 = tmp.path().join("base_v2.apk");
+        fs::write(
+            &base_v2,
+            build_stored_zip(&[
+                ("AndroidManifest.xml", br#"<manifest package="com.anr.atomic" android:versionCode="2"/>"#),
+                ("META-INF/CERT.RSA", cert),
+            ]),
+        )
+        .unwrap();
+        let missing_split = tmp.path().join("does_not_exist.apk");
+        let err = pm
+            .update_app(&mut db, &layout, "default", &[base_v2.as_path(), missing_split.as_path()])
+            .unwrap_err();
+        let _ = err;
+        assert_eq!(fs::read(&inst.installed_apks[0]).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn adv_pm_06_pms_sync_rejects_signature_mismatch_on_local_fallback() {
+        let (_tmp, layout, db) = setup_env();
+        let pm = PackageManager::new();
+        let apk_dir = layout.app_dir("com.anr.sync").unwrap().join("apk");
+        fs::create_dir_all(&apk_dir).unwrap();
+        let base_apk = apk_dir.join("base.apk");
+        fs::write(
+            &base_apk,
+            build_stored_zip(&[
+                ("AndroidManifest.xml", br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#),
+                ("META-INF/CERT.RSA", b"LEGIT-CERT"),
+            ]),
+        )
+        .unwrap();
+
+        let r1 = sync_pms_library(&db, &layout, "default", None).unwrap();
+        assert_eq!(r1.added, vec!["com.anr.sync".to_string()]);
+
+        // Replace base.apk with same versionCode=10 but attacker CERT.RSA
+        fs::write(
+            &base_apk,
+            build_stored_zip(&[
+                ("AndroidManifest.xml", br#"<manifest package="com.anr.sync" android:versionCode="10"/>"#),
+                ("META-INF/CERT.RSA", b"ATTACKER-CERT"),
+            ]),
+        )
+        .unwrap();
+
+        let err = sync_pms_library(&db, &layout, "default", None).unwrap_err();
+        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
+        let _ = pm;
+    }
 }

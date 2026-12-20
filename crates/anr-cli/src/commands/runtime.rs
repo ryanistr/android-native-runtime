@@ -1,6 +1,6 @@
 use crate::args::require_flag_value;
 use crate::commands::print_output;
-use crate::context::CliContext;
+use crate::context::{resolve_socket_path, CliContext};
 use crate::error::CliError;
 use application_storage::db::StateDb;
 use module_engine::customize::CustomizeConfig;
@@ -15,7 +15,6 @@ use root_manager::policy_store::RootPolicyStore;
 use root_manager::server::RootRpcServer;
 use root_manager::service::RootManagerService;
 use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
-use runtime_core::proto::host_socket_path;
 use runtime_core::sandbox::SandboxConfig;
 use serde_json::json;
 use std::fs;
@@ -30,17 +29,17 @@ fn daemon_pid_path(ctx: &CliContext) -> PathBuf {
     ctx.layout.runtime_dir().join("daemon.pid")
 }
 
-fn is_daemon_running() -> bool {
-    let sock = host_socket_path();
+fn is_daemon_running(ctx: &CliContext) -> bool {
+    let sock = resolve_socket_path(&ctx.layout);
     sock.exists() && UnixStream::connect(&sock).is_ok()
 }
 
 pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
-        "start" => cmd_start(json_mode),
-        "stop" => cmd_stop(json_mode),
-        "status" => cmd_status(json_mode),
+        "start" => cmd_start(&args[1..], json_mode),
+        "stop" => cmd_stop(&args[1..], json_mode),
+        "status" => cmd_status(&args[1..], json_mode),
         "config" => cmd_config(&args[1..], json_mode),
         "_daemon" => cmd_daemon(),
         "" => Err(CliError::Validation(
@@ -52,7 +51,12 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     }
 }
 
-fn cmd_start(json_mode: bool) -> Result<(), CliError> {
+fn cmd_start(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr runtime start"
+        )));
+    }
     let mut ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
 
@@ -147,8 +151,8 @@ fn cmd_start(json_mode: bool) -> Result<(), CliError> {
     }
 
     // Spawn daemon if not already listening
-    let sock_path = host_socket_path();
-    if !is_daemon_running() {
+    let sock_path = resolve_socket_path(&ctx.layout);
+    if !is_daemon_running(&ctx) {
         let exe = std::env::current_exe()?;
         let child = Command::new(exe)
             .args(["runtime", "_daemon"])
@@ -226,7 +230,7 @@ fn cmd_daemon() -> Result<(), CliError> {
 
     let db = StateDb::open(&layout.state_db_path())?;
     let service = Arc::new(RootManagerService::new(layout.clone(), db)?);
-    let sock_path = host_socket_path();
+    let sock_path = resolve_socket_path(&layout);
     let server = RootRpcServer::bind(&sock_path, service)?;
 
     let pid_path = layout.runtime_dir().join("daemon.pid");
@@ -239,7 +243,12 @@ fn cmd_daemon() -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_stop(json_mode: bool) -> Result<(), CliError> {
+fn cmd_stop(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr runtime stop"
+        )));
+    }
     let ctx = CliContext::open()?;
     let pid_path = daemon_pid_path(&ctx);
     let mut stopped_pid: Option<i32> = None;
@@ -265,7 +274,7 @@ fn cmd_stop(json_mode: bool) -> Result<(), CliError> {
         let _ = fs::remove_file(&pid_path);
     }
 
-    let sock_path = host_socket_path();
+    let sock_path = resolve_socket_path(&ctx.layout);
     if sock_path.exists() {
         let _ = fs::remove_file(&sock_path);
     }
@@ -279,10 +288,15 @@ fn cmd_stop(json_mode: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_status(json_mode: bool) -> Result<(), CliError> {
+fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr runtime status"
+        )));
+    }
     let ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
-    let running = is_daemon_running();
+    let running = is_daemon_running(&ctx);
     let root_enabled = if ctx.root_cfg.safe_mode {
         false
     } else {
@@ -339,45 +353,84 @@ fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
             }
             "--gpu-backend" => {
                 let val = require_flag_value(args, &mut i, "--gpu-backend")?;
-                ctx.hw_cfg.gpu_backend = val;
+                let lower = val.to_ascii_lowercase();
+                if lower != "vulkan" && lower != "gles" && lower != "xvfb" {
+                    return Err(CliError::Validation(format!(
+                        "invalid --gpu-backend '{val}' (expected vulkan, gles, or xvfb)"
+                    )));
+                }
+                ctx.hw_cfg.gpu_backend = lower;
                 changed = true;
             }
             "--fps-limit" => {
                 let val = require_flag_value(args, &mut i, "--fps-limit")?;
-                ctx.hw_cfg.fps_limit = val
+                let fps = val
                     .parse::<u32>()
                     .map_err(|_| CliError::Validation(format!("invalid --fps-limit '{val}'")))?;
+                if !(1..=240).contains(&fps) {
+                    return Err(CliError::Validation(format!(
+                        "invalid --fps-limit '{fps}' (must be in 1..=240)"
+                    )));
+                }
+                ctx.hw_cfg.fps_limit = fps;
                 changed = true;
             }
             "--cpu-cores" => {
                 let val = require_flag_value(args, &mut i, "--cpu-cores")?;
-                ctx.hw_cfg.cpu_cores = val
+                let cores = val
                     .parse::<u32>()
                     .map_err(|_| CliError::Validation(format!("invalid --cpu-cores '{val}'")))?;
+                if !(1..=128).contains(&cores) {
+                    return Err(CliError::Validation(format!(
+                        "invalid --cpu-cores '{cores}' (must be in 1..=128)"
+                    )));
+                }
+                ctx.hw_cfg.cpu_cores = cores;
                 changed = true;
             }
             "--memory-mb" => {
                 let val = require_flag_value(args, &mut i, "--memory-mb")?;
-                ctx.hw_cfg.memory_mb = val
+                let mem = val
                     .parse::<u32>()
                     .map_err(|_| CliError::Validation(format!("invalid --memory-mb '{val}'")))?;
+                if !(256..=262_144).contains(&mem) {
+                    return Err(CliError::Validation(format!(
+                        "invalid --memory-mb '{mem}' (must be in 256..=262144)"
+                    )));
+                }
+                ctx.hw_cfg.memory_mb = mem;
                 changed = true;
             }
             "--resolution" => {
                 let val = require_flag_value(args, &mut i, "--resolution")?;
-                if !val.contains('x') {
+                let (w_str, h_str) = val.split_once('x').ok_or_else(|| {
+                    CliError::Validation(format!("invalid --resolution '{val}' (expected WxH)"))
+                })?;
+                let w = w_str.parse::<u32>().map_err(|_| {
+                    CliError::Validation(format!("invalid --resolution width in '{val}'"))
+                })?;
+                let h = h_str.parse::<u32>().map_err(|_| {
+                    CliError::Validation(format!("invalid --resolution height in '{val}'"))
+                })?;
+                if !(320..=16384).contains(&w) || !(240..=16384).contains(&h) {
                     return Err(CliError::Validation(format!(
-                        "invalid --resolution '{val}' (expected WxH)"
+                        "invalid --resolution '{val}' (must be 320x240..=16384x16384)"
                     )));
                 }
-                ctx.hw_cfg.resolution = val;
+                ctx.hw_cfg.resolution = format!("{w}x{h}");
                 changed = true;
             }
             "--dpi" => {
                 let val = require_flag_value(args, &mut i, "--dpi")?;
-                ctx.hw_cfg.dpi = val
+                let dpi = val
                     .parse::<u32>()
                     .map_err(|_| CliError::Validation(format!("invalid --dpi '{val}'")))?;
+                if !(120..=640).contains(&dpi) {
+                    return Err(CliError::Validation(format!(
+                        "invalid --dpi '{dpi}' (must be in 120..=640)"
+                    )));
+                }
+                ctx.hw_cfg.dpi = dpi;
                 changed = true;
             }
             other => {
@@ -391,6 +444,8 @@ fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
 
     if changed {
         ctx.save_hw_cfg()?;
+        ctx.root_cfg.pending_restart = true;
+        ctx.save_root_cfg()?;
     }
 
     print_output(

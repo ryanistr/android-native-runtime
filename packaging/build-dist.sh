@@ -41,8 +41,20 @@ install -m 0755 "${BIN_DIR}/anr-su" "${DEB_ROOT}/usr/bin/anr-su"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${DEB_ROOT}/usr/share/applications/anr-launcher.desktop"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.svg" "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/anr-launcher.svg"
 
+INSTALLED_KB="$(du -sk "${DEB_ROOT}/usr" | awk '{print $1}')"
+{
+  cat "${SCRIPT_DIR}/deb/DEBIAN/control"
+  echo "Installed-Size: ${INSTALLED_KB}"
+} > "${DEB_ROOT}/DEBIAN/control"
+
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "${DEB_ROOT}/usr/share/applications/anr-launcher.desktop"
+fi
+
 DEB_OUT="${DIST_DIR}/android-native-runtime_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "${DEB_ROOT}" "${DEB_OUT}"
+dpkg-deb --info "${DEB_OUT}" >/dev/null
+dpkg-deb --contents "${DEB_OUT}" >/dev/null
 echo "[build-dist] Built ${DEB_OUT}"
 
 # 2. Build binary .tar.gz
@@ -60,18 +72,27 @@ BIN_TAR_OUT="${DIST_DIR}/${BIN_PKG_NAME}.tar.gz"
 tar -C "${STAGE_DIR}" -czf "${BIN_TAR_OUT}" "${BIN_PKG_NAME}"
 echo "[build-dist] Built ${BIN_TAR_OUT}"
 
-# 3. Build source .tar.gz (excluding target/, .git/, and any proprietary binaries/APKs)
+# 3. Build source .tar.gz (excluding root target/, .git/, and any proprietary binaries/APKs)
 SRC_PKG_NAME="android-native-runtime-${VERSION}-src"
 SRC_TAR_OUT="${DIST_DIR}/${SRC_PKG_NAME}.tar.gz"
+REPO_BASE="$(basename "${REPO_DIR}")"
 tar -C "$(dirname "${REPO_DIR}")" \
-  --exclude='target' \
-  --exclude='.git' \
+  --exclude="${REPO_BASE}/target" \
+  --exclude="${REPO_BASE}/.git" \
   --exclude='*.apk' \
   --exclude='*.apks' \
   --exclude='*.xapk' \
   --exclude='*.so' \
-  --transform="s|^$(basename "${REPO_DIR}")|${SRC_PKG_NAME}|" \
-  -czf "${SRC_TAR_OUT}" "$(basename "${REPO_DIR}")"
+  --transform="s|^${REPO_BASE}|${SRC_PKG_NAME}|" \
+  -czf "${SRC_TAR_OUT}" "${REPO_BASE}"
 echo "[build-dist] Built ${SRC_TAR_OUT}"
 
+(
+  cd "${DIST_DIR}"
+  sha256sum \
+    "$(basename "${DEB_OUT}")" \
+    "$(basename "${BIN_TAR_OUT}")" \
+    "$(basename "${SRC_TAR_OUT}")" > SHA256SUMS
+)
+echo "[build-dist] Wrote ${DIST_DIR}/SHA256SUMS"
 echo "[build-dist] Done."

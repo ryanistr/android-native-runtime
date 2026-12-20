@@ -14,7 +14,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
         "install" => cmd_install(&args[1..], json_mode),
         "update" => cmd_update(&args[1..], json_mode),
         "launch" => cmd_launch(&args[1..], json_mode),
-        "list" => cmd_list(json_mode),
+        "list" => cmd_list(&args[1..], json_mode),
         "remove" => cmd_remove(&args[1..], json_mode),
         "" => Err(CliError::Validation(
             "missing app subcommand (install|update|launch|list|remove)".to_string(),
@@ -67,13 +67,36 @@ fn cmd_install(args: &[String], json_mode: bool) -> Result<(), CliError> {
 }
 
 fn cmd_update(args: &[String], json_mode: bool) -> Result<(), CliError> {
-    let paths = parse_apk_and_splits(args, "anr app update <apk> [--split <apk>]...")?;
+    let usage = "anr app update <apk> [--split <apk>]... [--incremental-cache]";
+    let mut paths = Vec::new();
+    let mut incremental_cache = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--split" {
+            let val = require_flag_value(args, &mut i, "--split")?;
+            paths.push(PathBuf::from(val));
+        } else if args[i] == "--incremental-cache" {
+            incremental_cache = true;
+        } else if args[i].starts_with("--") {
+            return Err(CliError::Validation(format!(
+                "unknown flag '{}' in {usage}",
+                args[i]
+            )));
+        } else {
+            paths.push(PathBuf::from(&args[i]));
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        return Err(CliError::Validation(format!("usage: {usage}")));
+    }
+
     let mut ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
 
     let mut res = PackageManager::new().update_app(&mut ctx.db, &ctx.layout, &profile_id, &refs)?;
-    if !res.cache_invalidated {
+    if !incremental_cache && !res.cache_invalidated {
         TranslationCacheStore::new(&ctx.db, &ctx.layout)
             .invalidate_package(&res.record.package_name)?;
         res.cache_invalidated = true;
@@ -93,6 +116,12 @@ fn cmd_update(args: &[String], json_mode: bool) -> Result<(), CliError> {
 }
 
 fn cmd_launch(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if args.len() > 1 {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{}' in anr app launch <pkg>",
+            args[1]
+        )));
+    }
     let pkg = args
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr app launch <pkg>".to_string()))?;
@@ -145,7 +174,12 @@ fn cmd_launch(args: &[String], json_mode: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_list(json_mode: bool) -> Result<(), CliError> {
+fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr app list"
+        )));
+    }
     let ctx = CliContext::open()?;
     let apps = PackageManager::new().list_apps(&ctx.db, &ctx.layout, None)?;
     let payload = json!({
@@ -160,6 +194,12 @@ fn cmd_list(json_mode: bool) -> Result<(), CliError> {
 }
 
 fn cmd_remove(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if args.len() > 1 {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{}' in anr app remove <pkg>",
+            args[1]
+        )));
+    }
     let pkg = args
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr app remove <pkg>".to_string()))?;

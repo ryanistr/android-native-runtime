@@ -47,7 +47,11 @@ impl RootRuntimeConfig {
                 fs::create_dir_all(parent)?;
             }
         }
-        let tmp_path = path.with_extension("json.tmp");
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("root_config.json");
+        let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
         let content = serde_json::to_string_pretty(self)?;
         fs::write(&tmp_path, content)?;
         fs::rename(&tmp_path, path)?;

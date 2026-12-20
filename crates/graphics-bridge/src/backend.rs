@@ -68,9 +68,9 @@ impl Default for GraphicsConfig {
 
 impl GraphicsConfig {
     pub fn validate(&self) -> Result<(), GraphicsBackendError> {
-        if self.width < 320 || self.height < 240 {
+        if self.width < 320 || self.height < 240 || self.width > 16384 || self.height > 16384 {
             return Err(GraphicsBackendError::InvalidConfig(format!(
-                "resolution {}x{} is below minimum 320x240",
+                "resolution {}x{} out of supported range 320x240..=16384x16384",
                 self.width, self.height
             )));
         }
@@ -80,16 +80,20 @@ impl GraphicsConfig {
                 self.dpi
             )));
         }
-        if !(0.5..=4.0).contains(&self.scale_factor) {
+        if !self.scale_factor.is_finite() || !(0.5..=4.0).contains(&self.scale_factor) {
             return Err(GraphicsBackendError::InvalidConfig(format!(
                 "scale_factor {} out of supported range 0.5..=4.0",
                 self.scale_factor
             )));
         }
         if let GpuSelection::RenderNode(ref node) = self.gpu {
-            if !node.starts_with("/dev/dri/renderD") {
+            let valid_suffix = node
+                .strip_prefix("/dev/dri/renderD")
+                .map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                .unwrap_or(false);
+            if !valid_suffix {
                 return Err(GraphicsBackendError::InvalidConfig(format!(
-                    "render node '{node}' must start with /dev/dri/renderD"
+                    "render node '{node}' must be of form /dev/dri/renderD<digits>"
                 )));
             }
         }

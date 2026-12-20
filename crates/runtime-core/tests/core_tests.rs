@@ -475,3 +475,108 @@ fn minimal_distribution_spec_validates_retained_and_stripped_components() {
     );
 }
 
+#[test]
+fn t5_c02_run_in_userns_drops_bounding_caps() {
+    let out = run_in_userns(
+        "/bin/sh",
+        &["-c", "grep ^CapBnd: /proc/self/status"],
+        &SandboxConfig::default(),
+    )
+    .expect("run_in_userns should succeed");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let hex_str = stdout
+        .split_whitespace()
+        .nth(1)
+        .expect("CapBnd line should have hex mask");
+    let bnd = u64::from_str_radix(hex_str, 16).expect("valid hex CapBnd");
+    for &cap in &DROP_CAPABILITIES {
+        assert_eq!(
+            bnd & (1u64 << cap),
+            0,
+            "capability {} was NOT dropped from CapBnd ({:#x})",
+            cap,
+            bnd
+        );
+    }
+}
+
+#[test]
+fn t5_c03_overlayfs_prevents_shell_injection_and_overflow() {
+    let tmp = TempDir::new().unwrap();
+    let payload = "x'; echo INJECTED >&2; true '";
+    let res = execute_ephemeral_userns_overlay_test(
+        tmp.path(),
+        "a.txt",
+        payload,
+        "b.txt",
+        "y'; touch /tmp/anr_should_not_exist; printf '",
+    )
+    .expect("positional argv should safely handle quotes without injection");
+    assert_eq!(res.lower_read_content, payload);
+    assert_eq!(
+        res.upper_written_content,
+        "y'; touch /tmp/anr_should_not_exist; printf '"
+    );
+    assert!(res.lower_untouched);
+    assert!(!std::path::Path::new("/tmp/anr_should_not_exist").exists());
+
+    let bad_spec = OverlaySpec {
+        lowerdirs: vec![PathBuf::from("/tmp/l")],
+        upperdir: PathBuf::from("/tmp/u"),
+        workdir: PathBuf::from("/tmp/w"),
+        merged: PathBuf::from("/tmp/m'; id; echo '"),
+        backend: OverlayBackend::UserNsTmpfsOverlay,
+    };
+    assert!(bad_spec.mount_in_userns_script().is_err());
+
+    let img = tmp.path().join("overflow.img");
+    let err = runtime_core::overlayfs::create_sparse_ext4(&img, u64::MAX, None).unwrap_err();
+    assert!(matches!(err, runtime_core::overlayfs::OverlayError::Validation { .. }));
+}
+
+#[test]
+fn t5_m01_seccomp_masks_x32_syscall_bit() {
+    assert!(runtime_core::sandbox::build_seccomp_bpf(&[-1]).is_err());
+
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        if apply_no_new_privs().is_err() {
+            unsafe { libc::_exit(10) };
+        }
+        if install_seccomp_filter(&BLOCKED_SYSCALLS_X86_64).is_err() {
+            unsafe { libc::_exit(11) };
+        }
+        let x32_bpf = libc::SYS_bpf | 0x4000_0000;
+        let rc = unsafe { libc::syscall(x32_bpf, 0, 0, 0) };
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if rc != -1 || err != Some(libc::EPERM) {
+            unsafe { libc::_exit(12) };
+        }
+        unsafe { libc::_exit(0) };
+    } else {
+        let mut status: libc::c_int = 0;
+        let wait_rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(wait_rc, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+}
+
+#[test]
+fn t5_m04_daemon_begin_stopping_from_initializing() {
+    let mut daemon = SharedRuntimeDaemon::new(DaemonConfig::default());
+    daemon.start_initializing().unwrap();
+    assert_eq!(*daemon.state(), DaemonState::Initializing);
+    daemon.begin_stopping().unwrap();
+    assert_eq!(*daemon.state(), DaemonState::Stopping);
+    daemon.finish_stopping().unwrap();
+    assert_eq!(*daemon.state(), DaemonState::Stopped);
+}
+
+

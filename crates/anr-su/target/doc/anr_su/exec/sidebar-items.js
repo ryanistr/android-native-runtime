@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["apply_container_restrictions","exec_replace_controlled","execute_controlled"],"struct":["SuExecConfig"]};

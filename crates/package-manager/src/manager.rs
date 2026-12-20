@@ -118,6 +118,13 @@ impl PackageManager {
                 ))
             })?;
 
+        if existing.profile_id != profile_id {
+            return Err(PackageError::DependencyOrCollision(format!(
+                "package '{pkg}' belongs to profile '{}', cannot update under profile '{profile_id}'",
+                existing.profile_id
+            )));
+        }
+
         verify_matching_signature(
             &existing.sig_sha256,
             &bundle.base.sig_sha256,
@@ -243,7 +250,31 @@ impl PackageManager {
 
 fn copy_apks_untouched(apk_dir: &Path, apk_paths: &[&Path]) -> Result<Vec<PathBuf>, PackageError> {
     fs::create_dir_all(apk_dir)?;
-    // Clean old .apk files before writing the new set so stale splits do not linger
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".apk_stage_")
+        .tempdir_in(apk_dir)?;
+
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(apk_paths.len());
+    for (idx, src) in apk_paths.iter().enumerate() {
+        let dest_name = if idx == 0 {
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("apk");
+            format!("base.{ext}")
+        } else {
+            let stem = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("split.apk");
+            format!("split_{idx}_{stem}")
+        };
+        let stage_path = stage_dir.path().join(&dest_name);
+        fs::copy(src, &stage_path)?;
+        staged.push((stage_path, apk_dir.join(dest_name)));
+    }
+
+    // All copies succeeded; now remove old .apk files and move staged APKs into place
     if apk_dir.is_dir() {
         for entry in fs::read_dir(apk_dir)? {
             let entry = entry?;
@@ -260,23 +291,9 @@ fn copy_apks_untouched(apk_dir: &Path, apk_paths: &[&Path]) -> Result<Vec<PathBu
         }
     }
 
-    let mut installed = Vec::with_capacity(apk_paths.len());
-    for (idx, src) in apk_paths.iter().enumerate() {
-        let dest_name = if idx == 0 {
-            let ext = src
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("apk");
-            format!("base.{ext}")
-        } else {
-            let stem = src
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("split.apk");
-            format!("split_{idx}_{stem}")
-        };
-        let dest = apk_dir.join(dest_name);
-        fs::copy(src, &dest)?;
+    let mut installed = Vec::with_capacity(staged.len());
+    for (stage_path, dest) in staged {
+        fs::rename(&stage_path, &dest)?;
         installed.push(dest);
     }
     Ok(installed)

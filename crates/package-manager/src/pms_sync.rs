@@ -1,5 +1,6 @@
 use crate::apk::parse_apk_file;
 use crate::error::PackageError;
+use crate::signature::verify_matching_signature;
 use application_storage::app_storage::AppStorageStore;
 use application_storage::db::StateDb;
 use application_storage::layout::{validate_safe_segment, StorageLayout};
@@ -67,20 +68,26 @@ pub fn sync_pms_library(
                         )?;
                         added.push(entry.package_name.clone());
                     }
-                    Some(existing) if existing.version_code != entry.version_code || existing.sig_sha256 != entry.sig_sha256 => {
-                        storage.upsert_application(
-                            &entry.package_name,
-                            &entry.version_name,
-                            entry.version_code,
-                            &entry.apk_path,
+                    Some(existing) => {
+                        verify_matching_signature(
+                            &existing.sig_sha256,
                             &entry.sig_sha256,
-                            profile_id,
-                            &entry.abi,
+                            &format!("PMS sync for '{}'", entry.package_name),
                         )?;
-                        updated.push(entry.package_name.clone());
-                    }
-                    Some(_) => {
-                        skipped.push(entry.package_name.clone());
+                        if existing.version_code != entry.version_code {
+                            storage.upsert_application(
+                                &entry.package_name,
+                                &entry.version_name,
+                                entry.version_code,
+                                &entry.apk_path,
+                                &entry.sig_sha256,
+                                profile_id,
+                                &entry.abi,
+                            )?;
+                            updated.push(entry.package_name.clone());
+                        } else {
+                            skipped.push(entry.package_name.clone());
+                        }
                     }
                 }
             }
@@ -162,20 +169,26 @@ fn sync_from_local_apks(
                 )?;
                 added.push(parsed.package_name);
             }
-            Some(existing) if existing.version_code != parsed.version_code => {
-                storage.upsert_application(
-                    &parsed.package_name,
-                    &parsed.version_name,
-                    parsed.version_code,
-                    &apk_path_str,
+            Some(existing) => {
+                verify_matching_signature(
+                    &existing.sig_sha256,
                     &parsed.sig_sha256,
-                    profile_id,
-                    &parsed.primary_abi,
+                    &format!("local APK rescan for '{}'", parsed.package_name),
                 )?;
-                updated.push(parsed.package_name);
-            }
-            Some(_) => {
-                skipped.push(parsed.package_name);
+                if existing.version_code != parsed.version_code {
+                    storage.upsert_application(
+                        &parsed.package_name,
+                        &parsed.version_name,
+                        parsed.version_code,
+                        &apk_path_str,
+                        &parsed.sig_sha256,
+                        profile_id,
+                        &parsed.primary_abi,
+                    )?;
+                    updated.push(parsed.package_name);
+                } else {
+                    skipped.push(parsed.package_name);
+                }
             }
         }
     }

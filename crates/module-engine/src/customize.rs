@@ -1,7 +1,8 @@
 use crate::error::ModuleError;
-use runtime_core::sandbox::{run_in_userns, SandboxConfig};
+use runtime_core::sandbox::{run_in_userns, run_in_userns_with_timeout, SandboxConfig};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
 
 /// Configuration for sandboxed module script execution (`customize.sh` / `uninstall.sh`, F-31).
 #[derive(Debug, Clone)]
@@ -9,6 +10,8 @@ pub struct CustomizeConfig {
     pub api_level: u32,
     pub sandbox: SandboxConfig,
     pub use_netns: bool,
+    pub require_netns: bool,
+    pub timeout: Option<Duration>,
 }
 
 impl Default for CustomizeConfig {
@@ -17,6 +20,8 @@ impl Default for CustomizeConfig {
             api_level: 34,
             sandbox: SandboxConfig::default(),
             use_netns: true,
+            require_netns: false,
+            timeout: Some(Duration::from_secs(30)),
         }
     }
 }
@@ -87,7 +92,20 @@ pub fn run_sandboxed_module_script(
     }
     std::fs::create_dir_all(tmp_dir)?;
 
-    let netns_active = config.use_netns && supports_netns_in_userns(&config.sandbox);
+    let netns_active = if config.use_netns {
+        if supports_netns_in_userns(&config.sandbox) {
+            true
+        } else if config.require_netns {
+            return Err(ModuleError::PolicyViolation(
+                "network namespace isolation (unshare -n) is required but unsupported on host"
+                    .to_string(),
+            ));
+        } else {
+            false
+        }
+    } else {
+        false
+    };
 
     let out = if config.sandbox.enable_userns && config.sandbox.enable_mountns {
         let sandbox_root = tempfile::tempdir_in(tmp_dir)?;
@@ -140,7 +158,7 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
 "#;
 
         if netns_active {
-            run_in_userns(
+            run_in_userns_with_timeout(
                 "/usr/bin/unshare",
                 &[
                     "-n",
@@ -156,9 +174,10 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
                     &api_val,
                 ],
                 &config.sandbox,
+                config.timeout,
             )?
         } else {
-            run_in_userns(
+            run_in_userns_with_timeout(
                 "/bin/sh",
                 &[
                     "-c",
@@ -171,6 +190,7 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
                     &api_val,
                 ],
                 &config.sandbox,
+                config.timeout,
             )?
         }
     } else {
@@ -180,7 +200,7 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
         let script_str = script_path.to_string_lossy().into_owned();
 
         if netns_active {
-            run_in_userns(
+            run_in_userns_with_timeout(
                 "/usr/bin/unshare",
                 &[
                     "-n",
@@ -199,9 +219,10 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
                     &script_str,
                 ],
                 &config.sandbox,
+                config.timeout,
             )?
         } else {
-            run_in_userns(
+            run_in_userns_with_timeout(
                 "/usr/bin/env",
                 &[
                     "-i",
@@ -217,6 +238,7 @@ exec /usr/sbin/chroot "$SANDBOX_MNT" /usr/bin/env -i \
                     &script_str,
                 ],
                 &config.sandbox,
+                config.timeout,
             )?
         }
     };

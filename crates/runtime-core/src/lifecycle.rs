@@ -480,7 +480,8 @@ impl SharedRuntimeDaemon {
 
     pub fn begin_stopping(&mut self) -> Result<(), LifecycleError> {
         match self.state {
-            DaemonState::Ready
+            DaemonState::Initializing
+            | DaemonState::Ready
             | DaemonState::Active
             | DaemonState::Idle
             | DaemonState::SafeMode => {

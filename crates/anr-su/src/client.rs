@@ -3,7 +3,7 @@ use runtime_core::proto::{
     decode_line, encode_line, host_socket_path, JsonRpcRequest, JsonRpcResponse, RpcId, RpcMethod,
     SuAuthorizeRequest, SuAuthorizeResponse, CONTAINER_SOCKET_PATH,
 };
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,15 +23,29 @@ impl SuClient {
         }
     }
 
-    /// Resolves the default socket path: `/dev/anr/rootsvc.sock` inside container if present,
-    /// otherwise the host `rootsvc.sock` path.
+    /// Resolves the default socket path:
+    /// 1. `ANR_ROOTSVC_SOCK` if set and non-empty
+    /// 2. `/dev/anr/rootsvc.sock` inside container if present
+    /// 3. `$ANR_DATA_DIR/runtime/rootsvc.sock` if `ANR_DATA_DIR` is set and non-empty
+    /// 4. Otherwise the host `rootsvc.sock` path.
     pub fn default_socket() -> Self {
+        if let Ok(sock) = std::env::var("ANR_ROOTSVC_SOCK") {
+            let trimmed = sock.trim();
+            if !trimmed.is_empty() {
+                return Self::new(trimmed);
+            }
+        }
         let container_sock = Path::new(CONTAINER_SOCKET_PATH);
         if container_sock.exists() {
-            Self::new(container_sock)
-        } else {
-            Self::new(host_socket_path())
+            return Self::new(container_sock);
         }
+        if let Ok(data_dir) = std::env::var("ANR_DATA_DIR") {
+            let trimmed = data_dir.trim();
+            if !trimmed.is_empty() {
+                return Self::new(Path::new(trimmed).join("runtime").join("rootsvc.sock"));
+            }
+        }
+        Self::new(host_socket_path())
     }
 
     pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
@@ -54,13 +68,14 @@ impl SuClient {
         stream.flush()?;
 
         let mut reader = BufReader::new(stream);
-        let mut resp_line = String::new();
-        let n = reader.read_line(&mut resp_line)?;
-        if n == 0 {
-            return Err(AnrSuError::IpcMessage(
-                "EOF from rootsvc before receiving JSON-RPC response".to_string(),
-            ));
-        }
+        let resp_line = match crate::daemon::read_bounded_line(&mut reader, 256 * 1024)? {
+            Some(l) => l,
+            None => {
+                return Err(AnrSuError::IpcMessage(
+                    "EOF from rootsvc before receiving JSON-RPC response".to_string(),
+                ));
+            }
+        };
 
         let resp: JsonRpcResponse = decode_line(&resp_line)?;
         Ok(resp)

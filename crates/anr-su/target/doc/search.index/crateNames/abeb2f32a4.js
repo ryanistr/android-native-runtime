@@ -1,1 +1,0 @@
-rd_("fanr_sugrootsvc")

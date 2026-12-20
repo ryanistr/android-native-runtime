@@ -217,12 +217,13 @@ impl HybridTranslator {
         let cache_key = key_params.derive_key()?;
 
         if let Some(cached) = cache.get(&key_params)? {
+            let ir_block = decode_arm64_block(parsed.code_va, &parsed.code_bytes)?;
             return Ok(TranslationOutput {
                 cache_key,
                 cache_hit: true,
                 backend: self.config.backend,
                 entry_va: parsed.entry_va,
-                instruction_count: parsed.code_bytes.len() / 4,
+                instruction_count: ir_block.instructions.len(),
                 x86_64_bytes: cached.payload,
             });
         }

@@ -212,3 +212,29 @@ fn runtime_config_root_profiles_modules_and_recovery() {
     assert!(diag.policy_gate_enforced);
     assert!(diag.gms.zero_spoofing);
 }
+
+#[test]
+fn adv_lnch_01_corrupt_files_validation_and_shortcut_safety() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path().to_path_buf());
+    layout.ensure_initialized().unwrap();
+
+    // Corrupt state.db -> open_with_layout returns clean Err (no panic)
+    fs::write(layout.state_db_path(), b"not-sqlite").unwrap();
+    assert!(LauncherState::open_with_layout(layout.clone()).is_err());
+
+    // Valid layout, invalid dpi = 50 -> save_hardware_config rejects
+    let tmp2 = TempDir::new().unwrap();
+    let layout2 = StorageLayout::new(tmp2.path().to_path_buf());
+    let mut state = LauncherState::open_with_layout(layout2.clone()).unwrap();
+    state.hw_cfg.dpi = 50;
+    assert!(state.save_hardware_config().is_err());
+
+    // Corrupt runtime_config.json -> open_with_layout returns clean Err
+    fs::write(layout2.runtime_dir().join("runtime_config.json"), b"{bad-json").unwrap();
+    assert!(LauncherState::open_with_layout(layout2).is_err());
+
+    // LNCH-02: generate_desktop_shortcut rejects traversal pkg
+    assert!(state.generate_desktop_shortcut("../evil").is_err());
+}
+

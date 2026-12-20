@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"enum":["DetectionCategory"],"struct":["DetectionIndicator","DiagnosticsEngine","DiagnosticsReport","GmsComponentStatus","GmsProvisioningReport","IntegrityVerdict"]};

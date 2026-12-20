@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["run_customize_sh","run_sandboxed_module_script","run_uninstall_sh","supports_netns_in_userns"],"struct":["CustomizeConfig","ScriptOutput"]};

@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["read_peer_credentials"],"struct":["PeerCredentials","RootSvcDaemon"]};

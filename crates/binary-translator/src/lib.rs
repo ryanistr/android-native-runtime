@@ -129,4 +129,52 @@ mod tests {
         assert!(md.contains("# ANR Benchmark Report"));
         assert!(md.contains("Cold JIT Translation"));
     }
+
+    #[test]
+    fn adv_bt_01_cold_warm_instruction_count_match() {
+        let tmp = TempDir::new().unwrap();
+        let layout = StorageLayout::new(tmp.path().to_path_buf());
+        layout.ensure_initialized().unwrap();
+        let db = StateDb::open(&layout.state_db_path()).unwrap();
+        let cache = TranslationCacheStore::new(&db, &layout);
+        let translator = HybridTranslator::new(TranslatorConfig::default()).unwrap();
+
+        let mut code = Vec::new();
+        code.extend_from_slice(&0xD280_0540u32.to_le_bytes()); // MOVZ X0, #42
+        code.extend_from_slice(&0xD65F_03C0u32.to_le_bytes()); // RET
+        code.extend_from_slice(&0xD503_201Fu32.to_le_bytes()); // trailing NOP
+        code.extend_from_slice(&0xD503_201Fu32.to_le_bytes()); // trailing NOP
+        let elf = build_minimal_elf64_aarch64(0x40_0000, &code);
+
+        let cold = translator.translate_elf("com.anr.bt01", &elf, &cache).unwrap();
+        let warm = translator.translate_elf("com.anr.bt01", &elf, &cache).unwrap();
+        assert!(!cold.cache_hit);
+        assert!(warm.cache_hit);
+        assert_eq!(cold.instruction_count, warm.instruction_count);
+        assert_eq!(cold.instruction_count, 2);
+    }
+
+    #[test]
+    fn adv_bt_02_overflow_and_invalid_movz_guards() {
+        let mut cpu = SimulatedCpuState::new(64);
+        cpu.x[0] = u64::MAX - 4;
+        let block = IrBlock {
+            entry_va: 0x1000,
+            instructions: vec![IrInstruction {
+                guest_va: 0x1000,
+                raw_word: 0,
+                op: IrOp::LdrUoff {
+                    rt: 1,
+                    rn: 0,
+                    byte_offset: 8,
+                },
+            }],
+        };
+        cpu.execute_block(&block);
+        assert_eq!(cpu.x[1], 0);
+
+        // 32-bit MOVZ W0, #1, LSL #32 (sf=0, hw=2) must be rejected
+        let invalid_movz = 0x52C0_0020u32;
+        assert!(decode_arm64_block(0x1000, &invalid_movz.to_le_bytes()).is_err());
+    }
 }

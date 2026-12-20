@@ -140,3 +140,86 @@ fn snapshot_and_app_storage_crud_isolation() {
     assert!(!app_root.exists());
     assert_eq!(apps.list_applications().unwrap().len(), 0);
 }
+
+#[test]
+fn t5_s03_profile_delete_cascades_rows_and_dir() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path());
+    layout.ensure_initialized().unwrap();
+    let mut db = StateDb::open(&layout.state_db_path()).unwrap();
+
+    {
+        let mut mgr = ProfileManager::new(&mut db, &layout);
+        mgr.create_profile("other", "Other", ProfileKind::Custom, false)
+            .unwrap();
+        mgr.create_profile("temp-prof", "Temp", ProfileKind::Rooted, true)
+            .unwrap();
+        mgr.switch_profile("temp-prof").unwrap();
+    }
+
+    db.conn()
+        .execute(
+            "INSERT INTO modules (id, version, version_code, name, author, description, dependencies_json, conflicts_json, enabled, profile_id, installed_at)
+             VALUES ('m1', '1.0', 1, 'M1', 'A', 'D', '[]', '[]', 1, 'temp-prof', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO root_policies (profile_id, package_name, uid, decision, updated_at)
+             VALUES ('temp-prof', 'com.test', 10001, 'allow', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    SnapshotStore::new(&db)
+        .create_snapshot(
+            "temp-prof",
+            SnapshotKind::Manual,
+            &SnapshotManifest {
+                active_modules: vec![],
+                root_enabled: true,
+                notes: None,
+            },
+        )
+        .unwrap();
+
+    assert!(layout.profile_dir("temp-prof").unwrap().is_dir());
+
+    {
+        let mut mgr = ProfileManager::new(&mut db, &layout);
+        mgr.delete_profile("temp-prof").unwrap();
+        // Since 'default' didn't exist, 'other' should have been promoted to active
+        let active = mgr.get_active_profile().unwrap().unwrap();
+        assert_eq!(active.id, "other");
+    }
+
+    assert!(!layout.profile_dir("temp-prof").unwrap().exists());
+    let mod_cnt: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM modules WHERE profile_id = 'temp-prof'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let pol_cnt: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM root_policies WHERE profile_id = 'temp-prof'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let snap_cnt: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM snapshots WHERE profile_id = 'temp-prof'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mod_cnt, 0);
+    assert_eq!(pol_cnt, 0);
+    assert_eq!(snap_cnt, 0);
+}
+

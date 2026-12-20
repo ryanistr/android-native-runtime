@@ -169,10 +169,33 @@ impl RootManagerService {
                     reason,
                 });
             }
+            if let Some(policy) = store.get_policy(&req.profile_id, &req.package_name)? {
+                let host_euid = unsafe { libc::geteuid() };
+                if policy.uid != req.uid && req.uid != 0 && req.uid != host_euid {
+                    let reason = format!(
+                        "UID {} does not match policy UID {} for package '{}'",
+                        req.uid, policy.uid, req.package_name
+                    );
+                    let entry = AuditEntry::now(
+                        &req.profile_id,
+                        &req.package_name,
+                        req.uid,
+                        &req.command,
+                        "deny",
+                        &reason,
+                    );
+                    self.audit_logger.record(&db, &entry)?;
+                    return Ok(SuAuthorizeResponse {
+                        allowed: false,
+                        decision: "deny".to_string(),
+                        reason,
+                    });
+                }
+            }
             store.evaluate_decision(&req.profile_id, &req.package_name, cfg.default_prompt_action)?
         };
 
-        let (final_decision, remember, reason) = match initial_decision {
+        let (mut final_decision, mut remember, mut reason) = match initial_decision {
             RootDecision::Allow => (
                 RootDecision::Allow,
                 false,
@@ -196,13 +219,30 @@ impl RootManagerService {
             }
         };
 
-        let allowed = final_decision == RootDecision::Allow;
-        let decision_str = final_decision.as_str().to_string();
-
         let db = self
             .db
             .lock()
             .map_err(|_| RootManagerError::Validation("db lock poisoned".into()))?;
+        if final_decision == RootDecision::Allow {
+            let latest_cfg = self.config()?;
+            let store = RootPolicyStore::new(&db);
+            if latest_cfg.safe_mode {
+                final_decision = RootDecision::Deny;
+                remember = false;
+                reason = "safe mode activated while prompt was pending".to_string();
+            } else if !store.is_root_enabled(&req.profile_id)? {
+                final_decision = RootDecision::Deny;
+                remember = false;
+                reason = format!(
+                    "root was disabled on profile '{}' while prompt was pending",
+                    req.profile_id
+                );
+            }
+        }
+
+        let allowed = final_decision == RootDecision::Allow;
+        let decision_str = final_decision.as_str().to_string();
+
         if remember {
             let store = RootPolicyStore::new(&db);
             store.set_policy(&req.profile_id, &req.package_name, req.uid, final_decision)?;
@@ -280,23 +320,25 @@ impl RootManagerService {
         &self,
         profile_id: &str,
     ) -> Result<ProfileSwitchResponse, RootManagerError> {
-        {
-            let mut db = self
-                .db
-                .lock()
-                .map_err(|_| RootManagerError::Validation("db lock poisoned".into()))?;
-            let mut pm = ProfileManager::new(&mut db, &self.layout);
-            pm.switch_profile(profile_id)?;
-        }
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| RootManagerError::Validation("db lock poisoned".into()))?;
+        let mut cfg = self
+            .config
+            .lock()
+            .map_err(|_| RootManagerError::Validation("config lock poisoned".into()))?;
 
-        let updated = self.update_config(|cfg| {
-            cfg.active_profile = profile_id.to_string();
-            cfg.pending_restart = true;
-        })?;
+        let mut pm = ProfileManager::new(&mut db, &self.layout);
+        pm.switch_profile(profile_id)?;
+
+        cfg.active_profile = profile_id.to_string();
+        cfg.pending_restart = true;
+        cfg.save(&self.config_path)?;
 
         Ok(ProfileSwitchResponse {
-            active_profile: updated.active_profile,
-            pending_restart: updated.pending_restart,
+            active_profile: cfg.active_profile.clone(),
+            pending_restart: cfg.pending_restart,
         })
     }
 
@@ -364,8 +406,21 @@ impl RootManagerService {
                 }
             }
             RpcMethod::RuntimeStatus => {
-                let parsed: RuntimeStatusRequest =
-                    serde_json::from_value(req.params.clone()).unwrap_or_default();
+                let parsed: RuntimeStatusRequest = if req.params.is_null() {
+                    RuntimeStatusRequest::default()
+                } else {
+                    match serde_json::from_value(req.params.clone()) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return JsonRpcResponse::err(
+                                req.id.clone(),
+                                -32602,
+                                format!("invalid params: {e}"),
+                                Some(serde_json::json!({ "exit_code": ExitCode::ValidationError.as_i32() })),
+                            );
+                        }
+                    }
+                };
                 match self.runtime_status(parsed.profile_id.as_deref()) {
                     Ok(res) => match JsonRpcResponse::ok_typed(req.id.clone(), &res) {
                         Ok(resp) => resp,
@@ -403,8 +458,21 @@ impl RootManagerService {
                 }
             }
             RpcMethod::DiagReport => {
-                let parsed: DiagReportRequest =
-                    serde_json::from_value(req.params.clone()).unwrap_or_default();
+                let parsed: DiagReportRequest = if req.params.is_null() {
+                    DiagReportRequest::default()
+                } else {
+                    match serde_json::from_value(req.params.clone()) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return JsonRpcResponse::err(
+                                req.id.clone(),
+                                -32602,
+                                format!("invalid params: {e}"),
+                                Some(serde_json::json!({ "exit_code": ExitCode::ValidationError.as_i32() })),
+                            );
+                        }
+                    }
+                };
                 match self.generate_diagnostics(parsed.profile_id.as_deref()) {
                     Ok(report) => {
                         let rpc_res = report.to_rpc_response();

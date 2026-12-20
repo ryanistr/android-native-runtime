@@ -224,3 +224,44 @@ fn test_real_unshare_ur_drop_bounding_capabilities() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn t5_c01_anr_su_rejects_no_sandbox_and_uid_spoof() {
+    let bin = env!("CARGO_BIN_EXE_anr-su");
+
+    let out_no_sandbox = Command::new(bin)
+        .args(["--package", "com.trusted.tool", "--no-sandbox", "--", "/bin/true"])
+        .output()
+        .expect("run anr-su --no-sandbox");
+    assert_eq!(
+        out_no_sandbox.status.code(),
+        Some(ExitCode::PolicyViolation.as_i32())
+    );
+
+    if unsafe { libc::geteuid() } != 0 {
+        let out_uid_spoof = Command::new(bin)
+            .args(["--package", "com.trusted.tool", "--uid", "10100", "--", "/bin/true"])
+            .output()
+            .expect("run anr-su --uid spoof");
+        assert_eq!(
+            out_uid_spoof.status.code(),
+            Some(ExitCode::PolicyViolation.as_i32())
+        );
+    }
+}
+
+#[test]
+fn t5_m03_daemon_uds_parent_dir_is_0700() {
+    let dir = TempDir::new().unwrap();
+    let sock_dir = dir.path().join("daemon_uds");
+    let listen_sock = sock_dir.join("rootsvc.sock");
+    let upstream_sock = dir.path().join("upstream.sock");
+    let _daemon = RootSvcDaemon::bind(&listen_sock, &upstream_sock).unwrap();
+
+    use std::os::unix::fs::PermissionsExt;
+    let dir_mode = std::fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    let sock_mode = std::fs::metadata(&listen_sock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(sock_mode, 0o600);
+}
+

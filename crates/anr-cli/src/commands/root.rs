@@ -1,20 +1,20 @@
 use crate::args::require_flag_value;
 use crate::commands::print_output;
-use crate::context::CliContext;
+use crate::context::{resolve_socket_path, CliContext};
 use crate::error::CliError;
 use anr_su::client::SuClient;
 use anr_su::exec::{execute_controlled, SuExecConfig};
 use root_manager::audit::AuditLogger;
 use root_manager::policy_store::{RootDecision, RootPolicyStore};
-use runtime_core::proto::{host_socket_path, SuAuthorizeRequest};
+use runtime_core::proto::SuAuthorizeRequest;
 use serde_json::json;
 
 pub fn handle(args: &[String], raw_after_dash_dash: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
-        "status" => cmd_status(json_mode),
-        "enable" => cmd_set_enabled(true, json_mode),
-        "disable" => cmd_set_enabled(false, json_mode),
+        "status" => cmd_status(&args[1..], json_mode),
+        "enable" => cmd_set_enabled(&args[1..], true, json_mode),
+        "disable" => cmd_set_enabled(&args[1..], false, json_mode),
         "policy" => cmd_policy(&args[1..], json_mode),
         "exec" => cmd_exec(&args[1..], raw_after_dash_dash, json_mode),
         "audit" => cmd_audit(&args[1..], json_mode),
@@ -27,7 +27,12 @@ pub fn handle(args: &[String], raw_after_dash_dash: &[String], json_mode: bool) 
     }
 }
 
-fn cmd_status(json_mode: bool) -> Result<(), CliError> {
+fn cmd_status(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr root status"
+        )));
+    }
     let ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
     let root_enabled = RootPolicyStore::new(&ctx.db).is_root_enabled(&profile_id)?;
@@ -45,7 +50,13 @@ fn cmd_status(json_mode: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn cmd_set_enabled(enabled: bool, json_mode: bool) -> Result<(), CliError> {
+fn cmd_set_enabled(args: &[String], enabled: bool, json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        let verb = if enabled { "enable" } else { "disable" };
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr root {verb}"
+        )));
+    }
     let mut ctx = CliContext::open()?;
     let profile_id = ctx.active_profile_id().to_string();
     RootPolicyStore::new(&ctx.db).set_profile_root_enabled(&profile_id, enabled)?;
@@ -188,7 +199,7 @@ fn cmd_exec(
     let profile_id = profile_override.unwrap_or_else(|| ctx.active_profile_id().to_string());
     let command_str = cmd_parts.join(" ");
 
-    let sock_path = host_socket_path();
+    let sock_path = resolve_socket_path(&ctx.layout);
     if !sock_path.exists() {
         return Err(CliError::IpcUnreachable(format!(
             "daemon socket not found at {}",
@@ -221,15 +232,17 @@ fn cmd_exec(
     let code = output.status.code().unwrap_or(1);
 
     if json_mode {
-        let payload = json!({
-            "allowed": true,
-            "profile_id": profile_id,
-            "package_name": pkg,
-            "exit_code": code,
-            "stdout": stdout,
-            "stderr": stderr,
-        });
-        print_output(true, &payload, "");
+        if code == 0 {
+            let payload = json!({
+                "allowed": true,
+                "profile_id": profile_id,
+                "package_name": pkg,
+                "exit_code": code,
+                "stdout": stdout,
+                "stderr": stderr,
+            });
+            print_output(true, &payload, "");
+        }
     } else {
         if !stdout.is_empty() {
             print!("{stdout}");

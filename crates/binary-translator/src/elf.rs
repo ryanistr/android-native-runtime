@@ -192,8 +192,12 @@ pub fn parse_elf64_aarch64(bytes: &[u8]) -> Result<ParsedElf64AArch64, ElfError>
         });
     }
 
-    // Prefer `.text` section; fallback to executable `PT_LOAD` segment.
-    if let Some(text) = section_headers.iter().find(|s| s.name == ".text" && s.sh_size > 0) {
+    // Prefer `.text` section (excluding SHT_NOBITS = 8); fallback to executable `PT_LOAD` segment.
+    const SHT_NOBITS: u32 = 8;
+    if let Some(text) = section_headers
+        .iter()
+        .find(|s| s.name == ".text" && s.sh_type != SHT_NOBITS && s.sh_size > 0)
+    {
         let code_va = text.sh_addr;
         let start = text.sh_offset as usize;
         let end = start

@@ -13,7 +13,9 @@ fn run() -> Result<(), CliError> {
     let args = &parsed.positionals;
 
     if args.is_empty() {
-        print_help();
+        if !parsed.json {
+            print_help();
+        }
         return Err(CliError::Validation("missing subcommand".to_string()));
     }
 

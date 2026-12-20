@@ -428,3 +428,202 @@ fn test_uds_server_0600_permissions_and_jsonrpc_roundtrip() {
     shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
     handle.join().unwrap().unwrap();
 }
+
+#[test]
+fn t5_c01_uid_package_mismatch_rejected() {
+    let (_dir, svc) = setup_service();
+    create_profile(&svc, "rooted", "Rooted Dev", ProfileKind::Rooted, true);
+    {
+        let db = svc.db().lock().unwrap();
+        let store = RootPolicyStore::new(&db);
+        store
+            .set_policy("rooted", "com.trusted.tool", 10100, RootDecision::Allow)
+            .unwrap();
+        store
+            .set_policy("rooted", "com.evil.app", 10200, RootDecision::Deny)
+            .unwrap();
+    }
+
+    // Spoofed UID 10200 claiming package com.trusted.tool (policy UID 10100) must be denied
+    let res = svc
+        .authorize_su(&SuAuthorizeRequest {
+            profile_id: "rooted".into(),
+            package_name: "com.trusted.tool".into(),
+            uid: 10200,
+            command: "id".into(),
+        })
+        .unwrap();
+    assert!(!res.allowed);
+    assert_eq!(res.decision, "deny");
+    assert!(res.reason.contains("does not match policy UID"));
+}
+
+#[test]
+fn t5_s01_uds_server_rejects_oversized_frame_without_oom() {
+    let (dir, svc) = setup_service();
+    let sock_path = dir.path().join("ipc").join("rootsvc.sock");
+    let server = RootRpcServer::bind(&sock_path, Arc::clone(&svc)).unwrap();
+    let (shutdown, handle) = server.spawn();
+
+    // Send >1 MiB without newline
+    let mut bad_stream = UnixStream::connect(&sock_path).unwrap();
+    bad_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let payload = vec![b' '; 1024 * 1024 + 64];
+    let _ = bad_stream.write_all(&payload);
+    let _ = bad_stream.flush();
+
+    let mut bad_reader = BufReader::new(bad_stream);
+    let mut err_line = String::new();
+    let n = bad_reader.read_line(&mut err_line).unwrap();
+    assert!(n > 0);
+    let err_resp: JsonRpcResponse = decode_line(&err_line).unwrap();
+    assert_eq!(err_resp.error.unwrap().code, -32600);
+
+    // Server must remain responsive to subsequent valid requests
+    let mut good_stream = UnixStream::connect(&sock_path).unwrap();
+    good_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = JsonRpcRequest::new(
+        RpcId::Number(1),
+        RpcMethod::RuntimeStatus,
+        serde_json::json!({}),
+    );
+    good_stream
+        .write_all(encode_line(&req).unwrap().as_bytes())
+        .unwrap();
+    good_stream.flush().unwrap();
+    let mut ok_line = String::new();
+    BufReader::new(good_stream).read_line(&mut ok_line).unwrap();
+    let ok_resp: JsonRpcResponse = decode_line(&ok_line).unwrap();
+    assert!(ok_resp.error.is_none());
+
+    shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn t5_s02_prompt_toctou_and_duration_max_no_panic() {
+    let (_dir, svc) = setup_service();
+    create_profile(&svc, "rooted", "Rooted Dev", ProfileKind::Rooted, true);
+
+    // 1. Duration::MAX must not panic
+    let res_instant = svc.prompt_broker().request_and_wait(
+        "rooted",
+        "com.max.timeout",
+        10100,
+        "id",
+        Duration::from_millis(10),
+    );
+    assert!(!res_instant.unwrap().decision.eq(&RootDecision::Allow));
+
+    let broker = svc.prompt_broker().clone();
+    let t_max = thread::spawn(move || {
+        let _ = broker.request_and_wait("rooted", "com.max.dur", 10101, "id", Duration::MAX);
+    });
+    // Resolve the Duration::MAX prompt immediately
+    let mut max_id = None;
+    for _ in 0..50 {
+        if let Some(p) = svc.prompt_broker().list_pending().unwrap().first() {
+            max_id = Some(p.request_id.clone());
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    svc.prompt_broker()
+        .resolve(&max_id.unwrap(), RootDecision::Deny, false, None)
+        .unwrap();
+    t_max.join().unwrap();
+
+    // 2. TOCTOU: activate safe_mode while prompt is pending, then resolve Allow -> must Deny
+    let svc_bg = Arc::clone(&svc);
+    let h = thread::spawn(move || {
+        svc_bg
+            .authorize_su(&SuAuthorizeRequest {
+                profile_id: "rooted".into(),
+                package_name: "com.toctou.app".into(),
+                uid: 10102,
+                command: "id".into(),
+            })
+            .unwrap()
+    });
+
+    let mut prompt_id = None;
+    for _ in 0..50 {
+        if let Some(p) = svc.prompt_broker().list_pending().unwrap().first() {
+            prompt_id = Some(p.request_id.clone());
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let pid = prompt_id.expect("pending prompt");
+    svc.update_config(|c| c.safe_mode = true).unwrap();
+    svc.prompt_broker()
+        .resolve(&pid, RootDecision::Allow, true, None)
+        .unwrap();
+
+    let auth = h.join().unwrap();
+    assert!(!auth.allowed);
+    assert_eq!(auth.decision, "deny");
+    assert!(auth.reason.contains("safe mode"));
+}
+
+#[test]
+fn t5_s03_concurrent_switch_profile_and_config_save_atomic() {
+    let (_dir, svc) = setup_service();
+    create_profile(&svc, "p1", "P1", ProfileKind::Rooted, true);
+    create_profile(&svc, "p2", "P2", ProfileKind::Custom, false);
+
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let svc_c = Arc::clone(&svc);
+        handles.push(thread::spawn(move || {
+            for j in 0..10 {
+                let target = if (i + j) % 2 == 0 { "p1" } else { "p2" };
+                svc_c.switch_profile(target).unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let cfg_path = RootRuntimeConfig::default_path(svc.layout());
+    let reloaded = RootRuntimeConfig::load_or_default(&cfg_path).unwrap();
+    let db = svc.db().lock().unwrap();
+    let active_in_db: String = db
+        .conn()
+        .query_row("SELECT id FROM profiles WHERE active = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(active_in_db, reloaded.active_profile);
+}
+
+#[test]
+fn t5_m02_malformed_params_return_invalid_params() {
+    let (_dir, svc) = setup_service();
+    for method in [RpcMethod::RuntimeStatus, RpcMethod::DiagReport] {
+        let req = JsonRpcRequest::new(
+            RpcId::Number(99),
+            method,
+            serde_json::json!({ "profile_id": 12345 }),
+        );
+        let resp = svc.handle_rpc(&req);
+        let err = resp.error.expect("malformed params must return error");
+        assert_eq!(err.code, -32602);
+    }
+}
+
+#[test]
+fn t5_m03_uds_parent_dir_is_0700() {
+    let (dir, svc) = setup_service();
+    let sock_dir = dir.path().join("private_uds");
+    let sock_path = sock_dir.join("rootsvc.sock");
+    let _server = RootRpcServer::bind(&sock_path, Arc::clone(&svc)).unwrap();
+    let dir_mode = fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    let sock_mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(sock_mode, 0o600);
+}
+

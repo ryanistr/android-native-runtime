@@ -1,2 +1,0 @@
-createSrcSidebar('[["module_engine",["",[],["customize.rs","error.rs","hooks.rs","lib.rs","module_prop.rs","overlay.rs","recovery.rs","registry.rs","resolver.rs","zip_extract.rs"]]]]');
-//{"start":19,"fragment_lengths":[162]}

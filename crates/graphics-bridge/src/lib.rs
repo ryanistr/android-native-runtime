@@ -80,4 +80,24 @@ mod tests {
         assert!((metrics.one_percent_low_fps - 20.0).abs() < 1e-6);
         assert!(metrics.avg_fps > 60.0 && metrics.avg_fps < 63.0);
     }
+
+    #[test]
+    fn adv_gb_01_and_02_config_and_gralloc_bounds() {
+        let mut cfg = GraphicsConfig::default();
+        cfg.gpu = GpuSelection::RenderNode("/dev/dri/renderD../../etc/passwd".into());
+        assert!(cfg.validate().is_err());
+
+        cfg.gpu = GpuSelection::RenderNode("/dev/dri/renderD".into());
+        assert!(cfg.validate().is_err());
+
+        cfg.gpu = GpuSelection::Auto;
+        cfg.width = u32::MAX;
+        assert!(cfg.validate().is_err());
+
+        let spec_stride = GrallocBufferSpec::new(u32::MAX, 1, PixelFormat::Rgba8888);
+        assert!(spec_stride.aligned_stride_bytes().is_err());
+
+        let spec_nv12 = GrallocBufferSpec::new(u32::MAX - 64, u32::MAX, PixelFormat::Nv12);
+        assert!(spec_nv12.allocation_size_bytes().is_err());
+    }
 }

@@ -8,10 +8,27 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn write_atomic(dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("artifact");
+    let tmp_path = dest.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    fs::write(&tmp_path, data)?;
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
 
 pub use sha256::{sha256_bytes, sha256_hex};
 
@@ -164,14 +181,55 @@ pub struct TranslationCacheStore<'a> {
     misses: AtomicU64,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedCounters {
+    hits: u64,
+    misses: u64,
+}
+
 impl<'a> TranslationCacheStore<'a> {
     pub fn new(db: &'a StateDb, layout: &'a StorageLayout) -> Self {
+        let counters = Self::load_counters_from(layout);
         Self {
             db,
             layout,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
+            hits: AtomicU64::new(counters.hits),
+            misses: AtomicU64::new(counters.misses),
         }
+    }
+
+    fn counters_path(layout: &StorageLayout) -> PathBuf {
+        layout
+            .state_db_path()
+            .with_file_name("translation_cache_stats.json")
+    }
+
+    fn load_counters_from(layout: &StorageLayout) -> PersistedCounters {
+        let path = Self::counters_path(layout);
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn persist_counters(&self) {
+        let counters = PersistedCounters {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+        };
+        if let Ok(json) = serde_json::to_vec(&counters) {
+            let _ = write_atomic(&Self::counters_path(self.layout), &json);
+        }
+    }
+
+    fn record_hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.persist_counters();
+    }
+
+    fn record_miss(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        self.persist_counters();
     }
 
     /// Store a translated artifact on disk (`<translated>/<key>.bin`) and index it in SQLite.
@@ -184,7 +242,10 @@ impl<'a> TranslationCacheStore<'a> {
         let app_dirs = AppStorageStore::new(self.db, self.layout)
             .ensure_app_dirs(&params_key.package_name)?;
         let artifact_path = app_dirs.translated.join(format!("{key}.bin"));
-        fs::write(&artifact_path, payload)?;
+        let checksum_path = app_dirs.translated.join(format!("{key}.sha256"));
+        let payload_hash = sha256_hex(payload);
+        write_atomic(&artifact_path, payload)?;
+        write_atomic(&checksum_path, payload_hash.as_bytes())?;
 
         let created_at = Utc::now().to_rfc3339();
         let artifact_str = artifact_path.to_string_lossy().to_string();
@@ -248,7 +309,7 @@ impl<'a> TranslationCacheStore<'a> {
             .optional()?;
 
         let Some((key, package_name, abi, backend_str, artifact_path, created_at)) = row else {
-            self.misses.fetch_add(1, Ordering::Relaxed);
+            self.record_miss();
             return Ok(None);
         };
 
@@ -258,13 +319,30 @@ impl<'a> TranslationCacheStore<'a> {
                 .db
                 .conn()
                 .execute("DELETE FROM translation_cache WHERE key = ?1", params![key]);
-            self.misses.fetch_add(1, Ordering::Relaxed);
+            self.record_miss();
             return Ok(None);
         }
 
         let payload = fs::read(&artifact_path)?;
+        let checksum_path = artifact_path.with_extension("sha256");
+        let expected_hash = fs::read_to_string(&checksum_path).ok();
+        let integrity_ok = match expected_hash {
+            Some(expected) => sha256_hex(&payload) == expected.trim(),
+            None => false,
+        };
+        if !integrity_ok {
+            let _ = fs::remove_file(&artifact_path);
+            let _ = fs::remove_file(&checksum_path);
+            let _ = self
+                .db
+                .conn()
+                .execute("DELETE FROM translation_cache WHERE key = ?1", params![key]);
+            self.record_miss();
+            return Ok(None);
+        }
+
         let backend = TranslationBackend::from_str(&backend_str)?;
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.record_hit();
 
         Ok(Some(CachedArtifact {
             entry: CacheEntry {
@@ -293,8 +371,12 @@ impl<'a> TranslationCacheStore<'a> {
             .collect::<Result<Vec<_>, _>>()?;
 
         for path in paths {
+            let checksum_path = path.with_extension("sha256");
             if path.exists() {
-                let _ = fs::remove_file(path);
+                let _ = fs::remove_file(&path);
+            }
+            if checksum_path.exists() {
+                let _ = fs::remove_file(&checksum_path);
             }
         }
 
@@ -323,8 +405,12 @@ impl<'a> TranslationCacheStore<'a> {
             .collect::<Result<Vec<_>, _>>()?;
 
         for path in paths {
+            let checksum_path = path.with_extension("sha256");
             if path.exists() {
-                let _ = fs::remove_file(path);
+                let _ = fs::remove_file(&path);
+            }
+            if checksum_path.exists() {
+                let _ = fs::remove_file(&checksum_path);
             }
         }
 
@@ -469,6 +555,30 @@ mod tests {
         assert!(store.get(&key).unwrap().is_none());
         let st = store.stats().unwrap();
         assert_eq!(st.entry_count, 0);
+        assert_eq!(st.misses, 1);
+    }
+
+    #[test]
+    fn adv_tc_01_corrupted_artifact_and_persistent_stats() {
+        let tmp = TempDir::new().unwrap();
+        let layout = StorageLayout::new(tmp.path().to_path_buf());
+        layout.ensure_initialized().unwrap();
+        let db = StateDb::open(&layout.state_db_path()).unwrap();
+        let store = TranslationCacheStore::new(&db, &layout);
+
+        let key = CacheKeyParams::new("com.anr.corrupt", "ddd444", "arm64-v8a", TranslationBackend::HybridAot);
+        let entry = store.put(&key, b"valid-x86-64-code").unwrap();
+        assert!(store.get(&key).unwrap().is_some());
+
+        // Truncate/corrupt on disk
+        fs::write(&entry.artifact_path, b"trunc").unwrap();
+        assert!(store.get(&key).unwrap().is_none());
+
+        // Stats persist across new TranslationCacheStore instance (TC-02)
+        let store2 = TranslationCacheStore::new(&db, &layout);
+        let st = store2.stats().unwrap();
+        assert_eq!(st.entry_count, 0);
+        assert_eq!(st.hits, 1);
         assert_eq!(st.misses, 1);
     }
 }

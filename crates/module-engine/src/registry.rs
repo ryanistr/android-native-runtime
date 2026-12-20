@@ -263,23 +263,74 @@ impl ModuleRegistry {
         };
         SnapshotStore::new(db).create_snapshot(profile_id, SnapshotKind::PreModule, &manifest)?;
 
-        // 5. Populate target directory root/modules/<profile_id>/<module_id>.
+        // 5. Populate target directory root/modules/<profile_id>/<module_id>,
+        //    preserving any previous working version in backup_dir until install succeeds.
         let target_dir = Self::profile_module_dir(layout, profile_id, &prop.id)?;
-        if target_dir.exists() {
-            fs::remove_dir_all(&target_dir)?;
+        let backup_dir = TempDir::new_in(&stage_parent)?;
+        let backup_path = backup_dir.path().join("prev");
+        let had_existing = target_dir.exists();
+        if had_existing {
+            fs::rename(&target_dir, &backup_path)?;
         }
-        copy_dir_recursive(staging_dir.path(), &target_dir)?;
+        let restore_backup = |target: &Path| {
+            let _ = fs::remove_dir_all(target);
+            if had_existing && backup_path.exists() {
+                let _ = fs::rename(&backup_path, target);
+            }
+        };
 
-        // 6. Execute customize.sh inside sandbox if present.
+        if let Err(err) = copy_dir_recursive(staging_dir.path(), &target_dir) {
+            restore_backup(&target_dir);
+            return Err(err);
+        }
+
+        // 6. Execute customize.sh inside sandbox if present, then re-validate structure & collisions.
         if structure.has_customize_sh {
             let tmp_dir = TempDir::new_in(&stage_parent)?;
             if let Err(err) = run_customize_sh(&target_dir, tmp_dir.path(), customize_cfg) {
-                let _ = fs::remove_dir_all(&target_dir);
+                restore_backup(&target_dir);
+                return Err(err);
+            }
+
+            let post_prop = match ModuleProp::from_file(&target_dir.join("module.prop")) {
+                Ok(p) if p.id == prop.id => p,
+                Ok(p) => {
+                    restore_backup(&target_dir);
+                    return Err(ModuleError::PolicyViolation(format!(
+                        "customize.sh tampered with module.prop id ('{}' -> '{}')",
+                        prop.id, p.id
+                    )));
+                }
+                Err(err) => {
+                    restore_backup(&target_dir);
+                    return Err(err);
+                }
+            };
+            let post_structure = match ModuleStructure::inspect(&target_dir) {
+                Ok(s) => s,
+                Err(err) => {
+                    restore_backup(&target_dir);
+                    return Err(err);
+                }
+            };
+            let mut post_nodes: Vec<ModuleNode> = nodes
+                .into_iter()
+                .filter(|n| n.id != prop.id)
+                .collect();
+            post_nodes.push(ModuleNode {
+                id: post_prop.id.clone(),
+                dependencies: post_prop.dependencies.clone(),
+                conflicts: post_prop.conflicts.clone(),
+                enabled: !post_structure.is_disabled && !post_structure.is_removed,
+                system_files: post_structure.system_files,
+            });
+            if let Err(err) = resolve_modules(&post_nodes) {
+                restore_backup(&target_dir);
                 return Err(err);
             }
         }
 
-        // 7. Upsert into SQLite modules table.
+        // 7. Upsert into SQLite modules table (preserve original installed_at on upgrade).
         let now = Utc::now().to_rfc3339();
         let deps_json = serde_json::to_string(&prop.dependencies)?;
         let conflicts_json = serde_json::to_string(&prop.conflicts)?;
@@ -296,8 +347,7 @@ impl ModuleRegistry {
                 description = excluded.description,
                 dependencies_json = excluded.dependencies_json,
                 conflicts_json = excluded.conflicts_json,
-                enabled = excluded.enabled,
-                installed_at = excluded.installed_at",
+                enabled = excluded.enabled",
             params![
                 prop.id,
                 prop.version,
@@ -355,6 +405,15 @@ impl ModuleRegistry {
                 });
             }
             let _ = resolve_modules(&nodes)?;
+        } else {
+            for rec in &existing {
+                if rec.id != module_id && rec.enabled && rec.dependencies.iter().any(|d| d == module_id) {
+                    return Err(ModuleError::DependencyOrCollision(format!(
+                        "cannot disable '{module_id}': required by enabled module '{}'",
+                        rec.id
+                    )));
+                }
+            }
         }
 
         let mod_dir = Self::profile_module_dir(layout, profile_id, module_id)?;
@@ -393,6 +452,15 @@ impl ModuleRegistry {
             return Err(ModuleError::Validation(format!(
                 "module '{module_id}' is not installed in profile '{profile_id}'"
             )));
+        }
+
+        for rec in self.list_modules(db, profile_id)? {
+            if rec.id != module_id && rec.dependencies.iter().any(|d| d == module_id) {
+                return Err(ModuleError::DependencyOrCollision(format!(
+                    "cannot remove '{module_id}': required by module '{}'",
+                    rec.id
+                )));
+            }
         }
 
         let mod_dir = Self::profile_module_dir(layout, profile_id, module_id)?;

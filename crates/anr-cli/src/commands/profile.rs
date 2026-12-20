@@ -8,7 +8,7 @@ use serde_json::json;
 pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
-        "list" => cmd_list(json_mode),
+        "list" => cmd_list(&args[1..], json_mode),
         "switch" => cmd_switch(&args[1..], json_mode),
         "create" => cmd_create(&args[1..], json_mode),
         "delete" => cmd_delete(&args[1..], json_mode),
@@ -21,7 +21,12 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     }
 }
 
-fn cmd_list(json_mode: bool) -> Result<(), CliError> {
+fn cmd_list(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(extra) = args.first() {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{extra}' in anr profile list"
+        )));
+    }
     let mut ctx = CliContext::open()?;
     let pm = ProfileManager::new(&mut ctx.db, &ctx.layout);
     let profiles = pm.list_profiles()?;
@@ -37,6 +42,12 @@ fn cmd_list(json_mode: bool) -> Result<(), CliError> {
 }
 
 fn cmd_switch(args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if args.len() > 1 {
+        return Err(CliError::Validation(format!(
+            "unexpected argument '{}' in anr profile switch <id>",
+            args[1]
+        )));
+    }
     let id = args
         .first()
         .ok_or_else(|| CliError::Validation("usage: anr profile switch <id>".to_string()))?;
@@ -69,6 +80,11 @@ fn cmd_create(args: &[String], json_mode: bool) -> Result<(), CliError> {
                 .to_string(),
         )
     })?;
+    if id.starts_with("--") {
+        return Err(CliError::Validation(format!(
+            "missing profile <id> before flag '{id}' (usage: anr profile create <id> [--name <name>] [--kind <custom|rooted>] [--root])"
+        )));
+    }
 
     let mut name: Option<String> = None;
     let mut kind = ProfileKind::Custom;

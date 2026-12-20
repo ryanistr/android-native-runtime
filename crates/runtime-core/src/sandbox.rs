@@ -1,5 +1,7 @@
+use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Linux capabilities dropped at container boundary (F-18).
@@ -24,10 +26,13 @@ const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 const BPF_LD: u16 = 0x00;
 const BPF_W: u16 = 0x00;
 const BPF_ABS: u16 = 0x20;
+const BPF_ALU: u16 = 0x04;
+const BPF_AND: u16 = 0x50;
 const BPF_JMP: u16 = 0x05;
 const BPF_JEQ: u16 = 0x10;
 const BPF_K: u16 = 0x00;
 const BPF_RET: u16 = 0x06;
+const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
@@ -45,6 +50,10 @@ pub enum SandboxError {
     Command(#[from] std::io::Error),
     #[error("too many blocked syscalls for BPF filter")]
     FilterTooLarge,
+    #[error("invalid syscall number {0} for x86_64 seccomp filter")]
+    InvalidSyscall(i64),
+    #[error("sandboxed command timed out after {0:?}")]
+    TimedOut(Duration),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,17 +136,21 @@ pub fn build_seccomp_bpf(blocked_syscalls: &[i64]) -> Result<Vec<libc::sock_filt
         return Err(SandboxError::FilterTooLarge);
     }
 
-    let mut filter = Vec::with_capacity(5 + blocked_syscalls.len() * 2);
+    let mut filter = Vec::with_capacity(6 + blocked_syscalls.len() * 2);
     // Load seccomp_data.arch (offset 4)
     filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4));
     // Verify AUDIT_ARCH_X86_64
     filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
     filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
-    // Load seccomp_data.nr (offset 0)
+    // Load seccomp_data.nr (offset 0) and mask off X32_SYSCALL_BIT (0x4000_0000)
     filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
+    filter.push(bpf_stmt(BPF_ALU | BPF_AND | BPF_K, !X32_SYSCALL_BIT));
 
     let deny_ret = SECCOMP_RET_ERRNO | (libc::EPERM as u32 & 0x0000_ffff);
     for &nr in blocked_syscalls {
+        if nr < 0 || nr > i32::MAX as i64 {
+            return Err(SandboxError::InvalidSyscall(nr));
+        }
         filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
         filter.push(bpf_stmt(BPF_RET | BPF_K, deny_ret));
     }
@@ -172,35 +185,103 @@ pub fn install_seccomp_filter(blocked_syscalls: &[i64]) -> Result<(), SandboxErr
     Ok(())
 }
 
-/// Runs a command inside an isolated user/mount namespace (`unshare -Umr`) when enabled,
-/// and applies `PR_SET_NO_NEW_PRIVS` and seccomp-bpf in the child before `exec`.
+fn write_proc_file(path: &[u8], data: &[u8], ignore_enoent: bool) -> std::io::Result<()> {
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr() as *const libc::c_char,
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if ignore_enoent && err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    let mut written = 0usize;
+    while written < data.len() {
+        let n = unsafe {
+            libc::write(
+                fd,
+                data[written..].as_ptr() as *const libc::c_void,
+                data.len() - written,
+            )
+        };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(err);
+        }
+        written += n as usize;
+    }
+    let rc = unsafe { libc::close(fd) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Runs a command inside an isolated user/mount namespace when enabled,
+/// dropping `config.drop_caps` from `CapBnd`, enforcing `PR_SET_NO_NEW_PRIVS`,
+/// and installing seccomp-bpf in the child before `exec`.
 pub fn run_in_userns(
     program: &str,
     args: &[&str],
     config: &SandboxConfig,
 ) -> Result<Output, SandboxError> {
-    let mut cmd = if config.enable_userns || config.enable_mountns {
-        let mut flags = String::from("-");
-        if config.enable_userns {
-            flags.push_str("Ur");
-        }
-        if config.enable_mountns {
-            flags.push('m');
-        }
-        let mut c = Command::new("/usr/bin/unshare");
-        c.arg(flags).arg("--").arg(program).args(args);
-        c
-    } else {
-        let mut c = Command::new(program);
-        c.args(args);
-        c
-    };
+    run_in_userns_with_timeout(program, args, config, None)
+}
 
+/// Runs a command inside an isolated user/mount namespace with an optional execution timeout.
+pub fn run_in_userns_with_timeout(
+    program: &str,
+    args: &[&str],
+    config: &SandboxConfig,
+    timeout: Option<Duration>,
+) -> Result<Output, SandboxError> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+
+    let enable_userns = config.enable_userns;
+    let enable_mountns = config.enable_mountns;
     let no_new_privs = config.no_new_privs;
+    let drop_caps = config.drop_caps.clone();
     let blocked = config.blocked_syscalls.clone();
+
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let euid = unsafe { libc::geteuid() };
+    let uid_map = format!("0 {uid} 1\n");
+    let gid_map = format!("0 {gid} 1\n");
 
     unsafe {
         cmd.pre_exec(move || {
+            if enable_userns || enable_mountns {
+                let mut flags = 0;
+                if enable_userns {
+                    flags |= libc::CLONE_NEWUSER;
+                }
+                if enable_mountns {
+                    flags |= libc::CLONE_NEWNS;
+                }
+                if libc::unshare(flags) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if enable_userns {
+                    write_proc_file(b"/proc/self/setgroups\0", b"deny", true)?;
+                    write_proc_file(b"/proc/self/uid_map\0", uid_map.as_bytes(), false)?;
+                    write_proc_file(b"/proc/self/gid_map\0", gid_map.as_bytes(), false)?;
+                }
+            }
+
+            if !drop_caps.is_empty() && (enable_userns || euid == 0) {
+                drop_bounding_capabilities(&drop_caps).map_err(|e| match e {
+                    SandboxError::Syscall { source, .. } => source,
+                    _ => std::io::Error::other(e.to_string()),
+                })?;
+            }
+
             if no_new_privs {
                 apply_no_new_privs().map_err(|e| match e {
                     SandboxError::Syscall { source, .. } => source,
@@ -217,5 +298,52 @@ pub fn run_in_userns(
         });
     }
 
-    Ok(cmd.output()?)
+    let Some(limit) = timeout else {
+        return Ok(cmd.output()?);
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_handle.join();
+            let _ = err_handle.join();
+            return Err(SandboxError::TimedOut(limit));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }

@@ -170,6 +170,9 @@ pub fn validate_zip_bytes(data: &[u8], limits: &ZipLimits) -> Result<Vec<ZipEntr
     let mut cursor = cd_offset;
     let cd_end = cd_offset + cd_size;
     let mut total_uncompressed: u64 = 0;
+    let mut seen_exact = std::collections::BTreeSet::new();
+    let mut seen_files = std::collections::BTreeSet::new();
+    let mut seen_dirs = std::collections::BTreeSet::new();
 
     for _ in 0..total_entries {
         if cursor + 46 > cd_end {
@@ -220,6 +223,27 @@ pub fn validate_zip_bytes(data: &[u8], limits: &ZipLimits) -> Result<Vec<ZipEntr
             .to_string();
 
         let _ = validate_entry_path(&name)?;
+        if !seen_exact.insert(name.clone()) {
+            return Err(ModuleError::Validation(format!(
+                "duplicate ZIP entry '{name}'"
+            )));
+        }
+        let norm = name.trim_end_matches('/');
+        if name.ends_with('/') {
+            if seen_files.contains(norm) {
+                return Err(ModuleError::Validation(format!(
+                    "conflicting ZIP file and directory entry '{name}'"
+                )));
+            }
+            seen_dirs.insert(norm.to_string());
+        } else {
+            if seen_dirs.contains(norm) {
+                return Err(ModuleError::Validation(format!(
+                    "conflicting ZIP file and directory entry '{name}'"
+                )));
+            }
+            seen_files.insert(norm.to_string());
+        }
 
         let unix_mode = (external_attr >> 16) & UNIX_FILE_TYPE_MASK;
         if unix_mode == UNIX_SYMLINK_MODE {
@@ -451,33 +475,21 @@ impl<'a> BitReader<'a> {
 
     fn read_aligned_bytes(&mut self, len: usize, out: &mut Vec<u8>) -> Result<(), ModuleError> {
         self.align_to_byte();
-        while self.bit_count >= 8 && out.len() < out.capacity() {
-            // Drain buffered whole bytes first if any.
+        let mut remaining = len;
+        while remaining > 0 && self.bit_count >= 8 {
             let b = (self.bit_buf & 0xff) as u8;
             self.bit_buf >>= 8;
             self.bit_count -= 8;
             out.push(b);
-            if len == 1 {
-                return Ok(());
-            }
-            let remaining = len - 1;
-            let end = self
-                .byte_pos
-                .checked_add(remaining)
-                .ok_or_else(|| ModuleError::Validation("stored block length overflow".into()))?;
-            if end > self.data.len() {
-                return Err(ModuleError::Validation(
-                    "truncated deflate stored block".into(),
-                ));
-            }
-            out.extend_from_slice(&self.data[self.byte_pos..end]);
-            self.byte_pos = end;
+            remaining -= 1;
+        }
+        if remaining == 0 {
             return Ok(());
         }
 
         let end = self
             .byte_pos
-            .checked_add(len)
+            .checked_add(remaining)
             .ok_or_else(|| ModuleError::Validation("stored block length overflow".into()))?;
         if end > self.data.len() {
             return Err(ModuleError::Validation(

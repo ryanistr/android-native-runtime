@@ -401,6 +401,9 @@ fn parse_android_manifest_bytes(
     // Check for binary AXML header (RES_XML_TYPE = 0x0003 little-endian)
     if bytes.len() >= 8 && bytes[0] == 0x03 && bytes[1] == 0x00 {
         let strings = extract_axml_strings(bytes);
+        if let Some((pkg, vname, vcode, split_name)) = parse_axml_manifest_element(bytes, &strings) {
+            return Ok((pkg, vname, vcode, Vec::new(), split_name));
+        }
         let pkg = strings
             .iter()
             .find(|s| is_valid_android_package_name(s))
@@ -437,22 +440,168 @@ fn parse_android_manifest_bytes(
     Ok((pkg, vname, vcode, Vec::new(), split_name))
 }
 
-fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
-    let needle = format!("{attr_name}=\"");
-    if let Some(pos) = xml.find(&needle) {
-        let rest = &xml[pos + needle.len()..];
-        if let Some(end) = rest.find('"') {
-            return Some(rest[..end].to_string());
-        }
+fn parse_axml_manifest_element(
+    bytes: &[u8],
+    strings: &[String],
+) -> Option<(String, String, i64, Option<String>)> {
+    if bytes.len() < 8 {
+        return None;
     }
-    let needle_sq = format!("{attr_name}='");
-    if let Some(pos) = xml.find(&needle_sq) {
-        let rest = &xml[pos + needle_sq.len()..];
-        if let Some(end) = rest.find('\'') {
-            return Some(rest[..end].to_string());
+    let root_header_size = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+    let file_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let end = file_size.min(bytes.len());
+    let mut off = root_header_size.max(8);
+
+    let mut resource_ids: Vec<u32> = Vec::new();
+    let mut pkg: Option<String> = None;
+    let mut vname: Option<String> = None;
+    let mut vcode: Option<i64> = None;
+    let mut split_name: Option<String> = None;
+
+    while off + 8 <= end {
+        let chunk_type = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
+        let header_size = u16::from_le_bytes([bytes[off + 2], bytes[off + 3]]) as usize;
+        let chunk_size = u32::from_le_bytes([
+            bytes[off + 4],
+            bytes[off + 5],
+            bytes[off + 6],
+            bytes[off + 7],
+        ]) as usize;
+        if chunk_size < 8 || off + chunk_size > end {
+            break;
+        }
+        let chunk_end = off + chunk_size;
+
+        if chunk_type == 0x0180 {
+            // RES_XML_RESOURCE_MAP_TYPE
+            let mut p = off + header_size.max(8);
+            while p + 4 <= chunk_end {
+                resource_ids.push(u32::from_le_bytes([
+                    bytes[p],
+                    bytes[p + 1],
+                    bytes[p + 2],
+                    bytes[p + 3],
+                ]));
+                p += 4;
+            }
+        } else if chunk_type == 0x0102 {
+            // RES_XML_START_ELEMENT_TYPE
+            let ext_off = off + header_size.max(16);
+            if ext_off + 20 <= chunk_end {
+                let elem_name_idx = u32::from_le_bytes([
+                    bytes[ext_off + 4],
+                    bytes[ext_off + 5],
+                    bytes[ext_off + 6],
+                    bytes[ext_off + 7],
+                ]) as usize;
+                let elem_name = strings.get(elem_name_idx).map(|s| s.as_str()).unwrap_or("");
+                if elem_name == "manifest" {
+                    let attr_start =
+                        u16::from_le_bytes([bytes[ext_off + 8], bytes[ext_off + 9]]) as usize;
+                    let attr_size =
+                        u16::from_le_bytes([bytes[ext_off + 10], bytes[ext_off + 11]]) as usize;
+                    let attr_count =
+                        u16::from_le_bytes([bytes[ext_off + 12], bytes[ext_off + 13]]) as usize;
+                    let attrs_base = ext_off + attr_start;
+                    let step = attr_size.max(20);
+                    for i in 0..attr_count {
+                        let a = attrs_base + i * step;
+                        if a + 20 > chunk_end {
+                            break;
+                        }
+                        let name_idx = u32::from_le_bytes([
+                            bytes[a + 4],
+                            bytes[a + 5],
+                            bytes[a + 6],
+                            bytes[a + 7],
+                        ]) as usize;
+                        let raw_val_idx = u32::from_le_bytes([
+                            bytes[a + 8],
+                            bytes[a + 9],
+                            bytes[a + 10],
+                            bytes[a + 11],
+                        ]) as usize;
+                        let data_type = bytes[a + 15];
+                        let data = u32::from_le_bytes([
+                            bytes[a + 16],
+                            bytes[a + 17],
+                            bytes[a + 18],
+                            bytes[a + 19],
+                        ]);
+
+                        let attr_name = strings.get(name_idx).map(|s| s.as_str()).unwrap_or("");
+                        let res_id = resource_ids.get(name_idx).copied().unwrap_or(0);
+
+                        let str_val = if raw_val_idx != 0xFFFF_FFFF {
+                            strings.get(raw_val_idx).cloned()
+                        } else if data_type == 0x03 {
+                            strings.get(data as usize).cloned()
+                        } else {
+                            None
+                        };
+
+                        if attr_name == "package" {
+                            pkg = str_val;
+                        } else if attr_name == "versionCode" || res_id == 0x0101_021b {
+                            if data_type == 0x10 || data_type == 0x11 {
+                                vcode = Some((data as i32) as i64);
+                            } else if let Some(ref s) = str_val {
+                                if let Ok(v) = s.parse::<i64>() {
+                                    vcode = Some(v);
+                                }
+                            }
+                        } else if attr_name == "versionName" || res_id == 0x0101_021c {
+                            vname = str_val;
+                        } else if attr_name == "split" {
+                            split_name = str_val;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        off = chunk_end;
+    }
+
+    let pkg = pkg?;
+    Some((
+        pkg,
+        vname.unwrap_or_else(|| "1.0.0".to_string()),
+        vcode.unwrap_or(1),
+        split_name,
+    ))
+}
+
+fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr_name}={quote}");
+        let mut search_from = 0;
+        while let Some(rel_pos) = xml[search_from..].find(&needle) {
+            let pos = search_from + rel_pos;
+            let boundary_ok = pos == 0 || xml.as_bytes()[pos - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let rest = &xml[pos + needle.len()..];
+                if let Some(end) = rest.find(quote) {
+                    return Some(rest[..end].to_string());
+                }
+            }
+            search_from = pos + needle.len();
         }
     }
     None
+}
+
+fn read_axml_varint_u8(bytes: &[u8], pos: &mut usize) -> Option<usize> {
+    let first = *bytes.get(*pos)? as usize;
+    *pos += 1;
+    if (first & 0x80) != 0 {
+        let second = *bytes.get(*pos)? as usize;
+        *pos += 1;
+        Some(((first & 0x7f) << 8) | second)
+    } else {
+        Some(first)
+    }
 }
 
 fn extract_axml_strings(bytes: &[u8]) -> Vec<String> {
@@ -493,21 +642,28 @@ fn extract_axml_strings(bytes: &[u8]) -> Vec<String> {
         }
         if is_utf8 {
             let mut p = str_pos;
-            let _char_len = bytes[p];
-            p += 1;
-            if p >= pool_end {
+            if read_axml_varint_u8(bytes, &mut p).is_none() {
                 continue;
             }
-            let byte_len = bytes[p] as usize;
-            p += 1;
+            let Some(byte_len) = read_axml_varint_u8(bytes, &mut p) else {
+                continue;
+            };
             if p + byte_len <= pool_end {
                 if let Ok(s) = std::str::from_utf8(&bytes[p..p + byte_len]) {
                     out.push(s.to_string());
                 }
             }
         } else {
-            let char_len = u16::from_le_bytes([bytes[str_pos], bytes[str_pos + 1]]) as usize;
-            let p = str_pos + 2;
+            let first = u16::from_le_bytes([bytes[str_pos], bytes[str_pos + 1]]) as usize;
+            let (char_len, p) = if (first & 0x8000) != 0 {
+                if str_pos + 4 > pool_end {
+                    continue;
+                }
+                let second = u16::from_le_bytes([bytes[str_pos + 2], bytes[str_pos + 3]]) as usize;
+                (((first & 0x7fff) << 16) | second, str_pos + 4)
+            } else {
+                (first, str_pos + 2)
+            };
             let byte_len = char_len * 2;
             if p + byte_len <= pool_end {
                 let u16s: Vec<u16> = bytes[p..p + byte_len]

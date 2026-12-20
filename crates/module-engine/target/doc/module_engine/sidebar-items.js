@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"mod":["customize","error","hooks","module_prop","overlay","recovery","registry","resolver","zip_extract"]};

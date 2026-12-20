@@ -86,18 +86,30 @@ impl GrallocBufferSpec {
     /// Aligned row stride in bytes.
     pub fn aligned_stride_bytes(&self) -> Result<u32, GrallocError> {
         self.validate()?;
-        let raw = self.width.saturating_mul(self.format.bytes_per_pixel());
+        let raw = self
+            .width
+            .checked_mul(self.format.bytes_per_pixel())
+            .ok_or_else(|| GrallocError::InvalidSpec("stride byte width overflow".into()))?;
         let mask = self.stride_align - 1;
-        Ok((raw.saturating_add(mask)) & !mask)
+        let aligned = raw
+            .checked_add(mask)
+            .ok_or_else(|| GrallocError::InvalidSpec("aligned stride overflow".into()))?
+            & !mask;
+        Ok(aligned)
     }
 
     /// Total allocation size in bytes.
     pub fn allocation_size_bytes(&self) -> Result<usize, GrallocError> {
         let stride = self.aligned_stride_bytes()? as usize;
         let h = self.height as usize;
+        let base = stride
+            .checked_mul(h)
+            .ok_or_else(|| GrallocError::InvalidSpec("allocation size overflow".into()))?;
         let bytes = match self.format {
-            PixelFormat::Nv12 | PixelFormat::Yv12 => stride * h + (stride * h) / 2,
-            _ => stride * h,
+            PixelFormat::Nv12 | PixelFormat::Yv12 => base
+                .checked_add(base / 2)
+                .ok_or_else(|| GrallocError::InvalidSpec("planar allocation size overflow".into()))?,
+            _ => base,
         };
         Ok(bytes)
     }

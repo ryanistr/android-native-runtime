@@ -645,3 +645,241 @@ fn registry_hooks_overlay_and_recovery_end_to_end() {
         .unwrap()
         .exists());
 }
+
+#[test]
+fn t5_c04_customize_post_validation_and_require_netns() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path());
+    layout.ensure_initialized().unwrap();
+    let mut db = StateDb::open(&layout.state_db_path()).unwrap();
+    {
+        let mut pm = ProfileManager::new(&mut db, &layout);
+        pm.ensure_default_profile().unwrap();
+        pm.create_profile("rooted", "Rooted", ProfileKind::Rooted, true)
+            .unwrap();
+    }
+
+    let mut registry = ModuleRegistry::new();
+    let cfg = CustomizeConfig::default();
+
+    // 1. customize.sh planting a symlink inside $MODPATH/system/ must be rejected with PolicyViolation
+    let sym_zip = tmp.path().join("sym.zip");
+    let sym_bytes = build_test_zip(&[
+        ZipEntrySpec::stored(
+            "module.prop",
+            b"id=evil.sym\nname=Evil\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        ),
+        ZipEntrySpec::stored(
+            "customize.sh",
+            b"mkdir -p \"$MODPATH/system/bin\" && ln -s /etc/shadow \"$MODPATH/system/bin/leak\"\n",
+        ),
+    ]);
+    fs::write(&sym_zip, &sym_bytes).unwrap();
+    let err = registry
+        .install_from_zip(&mut db, &layout, "rooted", &sym_zip, &ZipLimits::default(), &cfg)
+        .unwrap_err();
+    assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
+    assert!(registry.get_module(&db, "rooted", "evil.sym").unwrap().is_none());
+    assert!(!ModuleRegistry::profile_module_dir(&layout, "rooted", "evil.sym")
+        .unwrap()
+        .exists());
+
+    // 2. customize.sh writing a colliding system/ file must be rejected with DependencyOrCollision
+    let base_zip = tmp.path().join("base.zip");
+    let base_bytes = build_test_zip(&[
+        ZipEntrySpec::stored(
+            "module.prop",
+            b"id=base.mod\nname=Base\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        ),
+        ZipEntrySpec::stored("system/etc/hosts", b"127.0.0.1 localhost\n"),
+    ]);
+    fs::write(&base_zip, &base_bytes).unwrap();
+    registry
+        .install_from_zip(&mut db, &layout, "rooted", &base_zip, &ZipLimits::default(), &cfg)
+        .unwrap();
+
+    let col_zip = tmp.path().join("col.zip");
+    let col_bytes = build_test_zip(&[
+        ZipEntrySpec::stored(
+            "module.prop",
+            b"id=col.mod\nname=Col\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        ),
+        ZipEntrySpec::stored(
+            "customize.sh",
+            b"mkdir -p \"$MODPATH/system/etc\" && echo '0.0.0.0 bad' > \"$MODPATH/system/etc/hosts\"\n",
+        ),
+    ]);
+    fs::write(&col_zip, &col_bytes).unwrap();
+    let err2 = registry
+        .install_from_zip(&mut db, &layout, "rooted", &col_zip, &ZipLimits::default(), &cfg)
+        .unwrap_err();
+    assert_eq!(err2.exit_code(), ExitCode::DependencyOrCollision);
+    assert!(registry.get_module(&db, "rooted", "col.mod").unwrap().is_none());
+}
+
+#[test]
+fn t5_s04_duplicate_zip_entries_and_deflate_aligned_bytes() {
+    // 1. Duplicate Central Directory entry must be rejected
+    let dup_zip = build_test_zip(&[
+        ZipEntrySpec::stored(
+            "module.prop",
+            b"id=good\nname=Good\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        ),
+        ZipEntrySpec::stored(
+            "module.prop",
+            b"id=evil\nname=Evil\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        ),
+    ]);
+    let err = validate_zip_bytes(&dup_zip, &ZipLimits::default()).unwrap_err();
+    assert!(err.to_string().contains("duplicate ZIP entry"));
+
+    // 2. Multi-block deflate stream where bit_buf holds >= 16 bits at stored-block boundary:
+    //    Block 1: BFINAL=0, BTYPE=01 (fixed), literal 'X' (0x58 -> 8 bits), EOB (7 bits),
+    //    Block 2: BFINAL=1, BTYPE=00 (stored), LEN=3, NLEN=!3, "XYZ".
+    let bits: Vec<u8> = vec![
+        0, 1, 0, // BFINAL=0, BTYPE=01 (fixed)
+        1, 0, 0, 0, 1, 0, 0, 0, // literal 0x58 ('X')
+        0, 0, 0, 0, 0, 0, 0, // EOB
+        1, 0, 0, // BFINAL=1, BTYPE=00 (stored)
+    ];
+    let mut deflated = Vec::new();
+    let mut cur = 0u8;
+    for (idx, &b) in bits.iter().enumerate() {
+        cur |= b << (idx % 8);
+        if idx % 8 == 7 {
+            deflated.push(cur);
+            cur = 0;
+        }
+    }
+    if bits.len() % 8 != 0 {
+        deflated.push(cur);
+    }
+    deflated.extend_from_slice(&[0x03, 0x00, 0xfc, 0xff, b'X', b'Y', b'Z']);
+
+    let out = inflate_raw(&deflated, 1024).unwrap();
+    assert_eq!(out, b"XXYZ");
+}
+
+#[test]
+fn t5_s05_rollback_upgrade_failure_and_reverse_deps() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path());
+    layout.ensure_initialized().unwrap();
+    let mut db = StateDb::open(&layout.state_db_path()).unwrap();
+    {
+        let mut pm = ProfileManager::new(&mut db, &layout);
+        pm.ensure_default_profile().unwrap();
+        pm.create_profile("rooted", "Rooted", ProfileKind::Rooted, true)
+            .unwrap();
+    }
+
+    let mut registry = ModuleRegistry::new();
+    let cfg = CustomizeConfig::default();
+
+    // 1. Install m1 v1, disable it, take snapshot S1, upgrade m1 (disabled) -> rollback must NOT delete m1
+    let m1_v1 = tmp.path().join("m1_v1.zip");
+    fs::write(
+        &m1_v1,
+        build_test_zip(&[
+            ZipEntrySpec::stored(
+                "module.prop",
+                b"id=m1\nname=M1\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+            ),
+            ZipEntrySpec::stored("system/bin/m1", b"v1"),
+        ]),
+    )
+    .unwrap();
+    registry
+        .install_from_zip(&mut db, &layout, "rooted", &m1_v1, &ZipLimits::default(), &cfg)
+        .unwrap();
+    registry
+        .set_module_enabled(&db, &layout, "rooted", "m1", false)
+        .unwrap();
+
+    let s1 = RecoveryManager::create_pre_module_snapshot(&db, "rooted", vec![], true, None)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let m1_v2 = tmp.path().join("m1_v2.zip");
+    fs::write(
+        &m1_v2,
+        build_test_zip(&[
+            ZipEntrySpec::stored(
+                "module.prop",
+                b"id=m1\nname=M1\nversion=2.0\nversionCode=2\nauthor=x\ndescription=x\n",
+            ),
+            ZipEntrySpec::stored("disable", b""),
+            ZipEntrySpec::stored("system/bin/m1", b"v2"),
+        ]),
+    )
+    .unwrap();
+    registry
+        .install_from_zip(&mut db, &layout, "rooted", &m1_v2, &ZipLimits::default(), &cfg)
+        .unwrap();
+
+    RecoveryManager::rollback_to_snapshot(&mut db, &layout, "rooted", &s1.id).unwrap();
+    let m1_after = registry
+        .get_module(&db, "rooted", "m1")
+        .unwrap()
+        .expect("pre-existing disabled module m1 must not be deleted on rollback");
+    assert!(!m1_after.enabled);
+
+    // 2. Failed upgrade customize.sh must preserve previous v2 files on disk
+    let m1_v3_bad = tmp.path().join("m1_v3_bad.zip");
+    fs::write(
+        &m1_v3_bad,
+        build_test_zip(&[
+            ZipEntrySpec::stored(
+                "module.prop",
+                b"id=m1\nname=M1\nversion=3.0\nversionCode=3\nauthor=x\ndescription=x\n",
+            ),
+            ZipEntrySpec::stored("customize.sh", b"exit 1\n"),
+            ZipEntrySpec::stored("system/bin/m1", b"v3"),
+        ]),
+    )
+    .unwrap();
+    assert!(registry
+        .install_from_zip(&mut db, &layout, "rooted", &m1_v3_bad, &ZipLimits::default(), &cfg)
+        .is_err());
+    let m1_bin = ModuleRegistry::profile_module_dir(&layout, "rooted", "m1")
+        .unwrap()
+        .join("system/bin/m1");
+    assert_eq!(fs::read(&m1_bin).unwrap(), b"v2");
+
+    // 3. Reverse dependency check on disable & remove
+    let base_zip = tmp.path().join("base.zip");
+    fs::write(
+        &base_zip,
+        build_test_zip(&[ZipEntrySpec::stored(
+            "module.prop",
+            b"id=base\nname=Base\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\n",
+        )]),
+    )
+    .unwrap();
+    let dep_zip = tmp.path().join("dep.zip");
+    fs::write(
+        &dep_zip,
+        build_test_zip(&[ZipEntrySpec::stored(
+            "module.prop",
+            b"id=dep\nname=Dep\nversion=1.0\nversionCode=1\nauthor=x\ndescription=x\ndependencies=base\n",
+        )]),
+    )
+    .unwrap();
+    registry
+        .install_from_zip(&mut db, &layout, "rooted", &base_zip, &ZipLimits::default(), &cfg)
+        .unwrap();
+    registry
+        .install_from_zip(&mut db, &layout, "rooted", &dep_zip, &ZipLimits::default(), &cfg)
+        .unwrap();
+
+    let dis_err = registry
+        .set_module_enabled(&db, &layout, "rooted", "base", false)
+        .unwrap_err();
+    assert_eq!(dis_err.exit_code(), ExitCode::DependencyOrCollision);
+
+    let rem_err = registry
+        .remove_module(&db, &layout, "rooted", "base", &cfg)
+        .unwrap_err();
+    assert_eq!(rem_err.exit_code(), ExitCode::DependencyOrCollision);
+}
+

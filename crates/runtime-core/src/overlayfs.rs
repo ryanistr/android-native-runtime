@@ -93,12 +93,35 @@ fn validate_overlay_path(path: &Path) -> Result<(), OverlayError> {
         }
     }
     let s = path.to_string_lossy();
-    if s.contains(',') || s.contains(':') {
+    if s.contains(',')
+        || s.contains(':')
+        || s.chars().any(|c| {
+            matches!(
+                c,
+                '\'' | '"' | '$' | '`' | '\\' | '\n' | '\r' | '\0'
+            )
+        })
+    {
         return Err(OverlayError::Validation {
             message: format!(
-                "path '{}' contains forbidden ',' or ':' character",
+                "path '{}' contains forbidden overlay or shell metacharacter",
                 path.display()
             ),
+            exit_code: ExitCode::ValidationError,
+        });
+    }
+    Ok(())
+}
+
+fn validate_overlay_filename(name: &str) -> Result<(), OverlayError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\0')
+    {
+        return Err(OverlayError::Validation {
+            message: format!("invalid overlay filename '{name}'"),
             exit_code: ExitCode::ValidationError,
         });
     }
@@ -166,31 +189,37 @@ pub fn execute_ephemeral_userns_overlay_test(
     upper_content: &str,
 ) -> Result<EphemeralOverlayResult, OverlayError> {
     validate_overlay_path(base_dir)?;
+    validate_overlay_filename(lower_file)?;
+    validate_overlay_filename(upper_file)?;
 
-    let script = format!(
-        "set -eu\n\
-         BASE='{base}'\n\
-         mount -t tmpfs tmpfs \"$BASE\"\n\
-         mkdir -p \"$BASE/lower\" \"$BASE/upper\" \"$BASE/work\" \"$BASE/merged\"\n\
-         printf '%s' '{lower_content}' > \"$BASE/lower/{lower_file}\"\n\
-         mount -t overlay overlay -o \"lowerdir=$BASE/lower,upperdir=$BASE/upper,workdir=$BASE/work\" \"$BASE/merged\"\n\
-         LOWER_READ=$(cat \"$BASE/merged/{lower_file}\")\n\
-         printf '%s' '{upper_content}' > \"$BASE/merged/{upper_file}\"\n\
-         UPPER_READ=$(cat \"$BASE/upper/{upper_file}\")\n\
-         LOWER_STILL=$(cat \"$BASE/lower/{lower_file}\")\n\
-         if [ -e \"$BASE/lower/{upper_file}\" ]; then echo 'LOWER_MUTATED' >&2; exit 1; fi\n\
-         umount \"$BASE/merged\"\n\
-         umount \"$BASE\"\n\
-         printf '%s\\n%s\\n%s\\n' \"$LOWER_READ\" \"$UPPER_READ\" \"$LOWER_STILL\"\n",
-        base = base_dir.display(),
-        lower_file = lower_file,
-        lower_content = lower_content,
-        upper_file = upper_file,
-        upper_content = upper_content,
-    );
+    let script = "\
+set -eu
+BASE=\"$1\"
+LOWER_FILE=\"$2\"
+LOWER_CONTENT=\"$3\"
+UPPER_FILE=\"$4\"
+UPPER_CONTENT=\"$5\"
+mount -t tmpfs tmpfs \"$BASE\"
+mkdir -p \"$BASE/lower\" \"$BASE/upper\" \"$BASE/work\" \"$BASE/merged\"
+printf '%s' \"$LOWER_CONTENT\" > \"$BASE/lower/$LOWER_FILE\"
+mount -t overlay overlay -o \"lowerdir=$BASE/lower,upperdir=$BASE/upper,workdir=$BASE/work\" \"$BASE/merged\"
+LOWER_READ=$(cat \"$BASE/merged/$LOWER_FILE\")
+printf '%s' \"$UPPER_CONTENT\" > \"$BASE/merged/$UPPER_FILE\"
+UPPER_READ=$(cat \"$BASE/upper/$UPPER_FILE\")
+LOWER_STILL=$(cat \"$BASE/lower/$LOWER_FILE\")
+if [ -e \"$BASE/lower/$UPPER_FILE\" ]; then echo 'LOWER_MUTATED' >&2; exit 1; fi
+umount \"$BASE/merged\"
+umount \"$BASE\"
+printf '%s\\n%s\\n%s\\n' \"$LOWER_READ\" \"$UPPER_READ\" \"$LOWER_STILL\"
+";
 
     let out = Command::new("/usr/bin/unshare")
-        .args(["-Umr", "sh", "-c", &script])
+        .args(["-Umr", "sh", "-c", script, "anr-overlay"])
+        .arg(base_dir)
+        .arg(lower_file)
+        .arg(lower_content)
+        .arg(upper_file)
+        .arg(upper_content)
         .output()?;
 
     if !out.status.success() {
@@ -220,6 +249,14 @@ pub fn create_sparse_ext4(
     size_mb: u64,
     source_dir: Option<&Path>,
 ) -> Result<(), OverlayError> {
+    let size_bytes = size_mb
+        .checked_mul(1024)
+        .and_then(|v| v.checked_mul(1024))
+        .ok_or_else(|| OverlayError::Validation {
+            message: format!("ext4 image size {} MiB overflows u64", size_mb),
+            exit_code: ExitCode::ValidationError,
+        })?;
+
     let mke2fs = find_mke2fs().ok_or_else(|| {
         OverlayError::CommandFailed("mke2fs binary not found on host".to_string())
     })?;
@@ -229,7 +266,7 @@ pub fn create_sparse_ext4(
         .write(true)
         .truncate(true)
         .open(image_path)?;
-    file.set_len(size_mb * 1024 * 1024)?;
+    file.set_len(size_bytes)?;
     drop(file);
 
     let mut cmd = Command::new(mke2fs);
