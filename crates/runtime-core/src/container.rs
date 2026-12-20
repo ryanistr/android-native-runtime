@@ -117,6 +117,54 @@ pub struct MountEntry {
     pub options: Vec<String>,
 }
 
+/// Readiness probe entry for a core Android userspace process (F-60).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestProcessProbe {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+impl GuestProcessProbe {
+    pub fn new(name: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            path: path.into(),
+        }
+    }
+}
+
+/// Returns the core F-60 Android guest process probes required for readiness.
+pub fn core_process_probes() -> Vec<GuestProcessProbe> {
+    vec![
+        GuestProcessProbe::new("servicemanager", "/system/bin/servicemanager"),
+        GuestProcessProbe::new("zygote64", "/system/bin/app_process64"),
+        GuestProcessProbe::new("system_server", "/system/bin/system_server"),
+        GuestProcessProbe::new("surfaceflinger", "/system/bin/surfaceflinger"),
+    ]
+}
+
+/// Clean-room readiness probe definition for an ANR-owned Android container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadinessProbe {
+    pub processes: Vec<GuestProcessProbe>,
+}
+
+impl ReadinessProbe {
+    pub fn core() -> Self {
+        Self {
+            processes: core_process_probes(),
+        }
+    }
+}
+
+/// Auditable, dry-run boot plan pairing exact mount commands with readiness probes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootPlan {
+    pub profile_id: String,
+    pub mount_commands: Vec<String>,
+    pub readiness_probe: ReadinessProbe,
+}
+
 /// Validated specification for an ANR-owned local Android container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerSpec {
@@ -279,6 +327,67 @@ impl ContainerSpec {
         }
 
         Ok(plan)
+    }
+
+    /// Renders the structured mount plan into exact `mount` command strings
+    /// for auditability and dry-run verification.
+    pub fn render_mount_commands(&self) -> Result<Vec<String>, ContainerError> {
+        let plan = self.build_mount_plan()?;
+        let mut commands = Vec::with_capacity(plan.len());
+
+        for entry in plan {
+            let source = entry
+                .source
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "none".to_string());
+            let target = entry.target.display().to_string();
+            let opts = entry.options.join(",");
+
+            let cmd = match entry.kind {
+                MountKind::Overlay => {
+                    format!("mount -t overlay {source} -o {opts} {target}")
+                }
+                MountKind::Bind => {
+                    if entry.options.iter().any(|o| o == "rbind") {
+                        let extra: Vec<&str> = entry
+                            .options
+                            .iter()
+                            .filter(|o| o.as_str() != "rbind")
+                            .map(String::as_str)
+                            .collect();
+                        if extra.is_empty() {
+                            format!("mount --rbind {source} {target}")
+                        } else {
+                            format!("mount --rbind -o {} {source} {target}", extra.join(","))
+                        }
+                    } else {
+                        format!("mount --bind {source} {target}")
+                    }
+                }
+                MountKind::Tmpfs => {
+                    format!("mount -t tmpfs {source} -o {opts} {target}")
+                }
+                MountKind::Proc => {
+                    format!("mount -t proc {source} -o {opts} {target}")
+                }
+                MountKind::Sysfs => {
+                    format!("mount -t sysfs {source} -o {opts} {target}")
+                }
+            };
+            commands.push(cmd);
+        }
+
+        Ok(commands)
+    }
+
+    /// Builds a dry-run `BootPlan` with rendered mount commands and core F-60 probes.
+    pub fn build_boot_plan(&self) -> Result<BootPlan, ContainerError> {
+        Ok(BootPlan {
+            profile_id: self.profile_id.clone(),
+            mount_commands: self.render_mount_commands()?,
+            readiness_probe: ReadinessProbe::core(),
+        })
     }
 }
 
@@ -444,5 +553,77 @@ mod tests {
             other => panic!("expected MissingPrerequisites, got {other:?}"),
         }
         assert_eq!(err.exit_code(), ExitCode::BootFailure);
+    }
+
+    #[test]
+    fn core_process_probes_cover_f60_services() {
+        let probes = core_process_probes();
+        let names: Vec<&str> = probes.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["servicemanager", "zygote64", "system_server", "surfaceflinger"]
+        );
+        assert!(probes.iter().all(|p| p.path.starts_with("/system/bin/")));
+
+        let readiness = ReadinessProbe::core();
+        assert_eq!(readiness.processes, probes);
+    }
+
+    #[test]
+    fn render_mount_commands_produces_auditable_commands() {
+        let tmp = TempDir::new().expect("tempdir");
+        let spec = make_valid_spec(tmp.path());
+        let cmds = spec.render_mount_commands().expect("render mount commands");
+
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t overlay overlay -o lowerdir=")
+                && c.contains("upperdir=")
+                && c.contains("workdir=")
+                && c.ends_with("rootfs/system")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t overlay overlay -o lowerdir=")
+                && c.ends_with("rootfs/vendor")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount --rbind -o rw ") && c.ends_with("rootfs/data")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount --bind /dev/binderfs/binder ")
+                && c.ends_with("rootfs/dev/binder")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount --bind /dev/binderfs/hwbinder ")
+                && c.ends_with("rootfs/dev/hwbinder")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount --bind /dev/binderfs/vndbinder ")
+                && c.ends_with("rootfs/dev/vndbinder")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount --bind /dev/dri/renderD128 ")
+                && c.ends_with("rootfs/dev/dri/renderD128")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t tmpfs tmpfs -o mode=0755,nosuid ")
+                && c.ends_with("rootfs/dev")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t tmpfs tmpfs -o mode=1777,nosuid ")
+                && c.ends_with("rootfs/tmp")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t proc proc -o nosuid,nodev,noexec ")
+                && c.ends_with("rootfs/proc")
+        }));
+        assert!(cmds.iter().any(|c| {
+            c.starts_with("mount -t sysfs sysfs -o nosuid,nodev,noexec,ro ")
+                && c.ends_with("rootfs/sys")
+        }));
+
+        let boot_plan = spec.build_boot_plan().expect("build boot plan");
+        assert_eq!(boot_plan.profile_id, "default");
+        assert_eq!(boot_plan.mount_commands, cmds);
+        assert_eq!(boot_plan.readiness_probe.processes.len(), 4);
     }
 }
