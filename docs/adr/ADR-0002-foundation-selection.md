@@ -1,6 +1,6 @@
 # ADR-0002: Containerized Foundation Selection
 
-- **Status:** Accepted (Implemented M1 Core; Container Runtime Planned M2+)
+- **Status** — Historical proposal. See ADR 0005 for the external provider evaluation.
 - **Date:** 2026-12-20
 
 ## Context

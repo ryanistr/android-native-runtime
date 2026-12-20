@@ -1,6 +1,6 @@
 # ADR-0004: OverlayFS & Isolated Runtime Profiles
 
-- **Status:** Accepted (Implemented M1 in `runtime-core::overlayfs` & `application-storage::profile`)
+- **Status** — Target design. Ephemeral mounts tested. Persistent guest isolation unverified.
 - **Date:** 2026-12-20
 
 ## Context

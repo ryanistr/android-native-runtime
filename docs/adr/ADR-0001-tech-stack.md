@@ -1,6 +1,6 @@
 # ADR-0001: Technology Stack
 
-- **Status:** Accepted (Implemented M1; Launcher & Bridges Planned M2–M5)
+- **Status** — Technology choices. The launcher exists. Android interop is incomplete.
 - **Date:** 2026-12-20
 
 ## Context
@@ -11,7 +11,7 @@
 
 1. **Rust Cargo Workspace** for host orchestrator, storage, root/module management, package management, CLI, and bridge abstractions (`runtime-core`, `application-storage` in M1; remaining crates in M2–M5).
 2. **SQLite (`rusqlite` linked against system `libsqlite3-dev`)** for persistent state (`state.db`: profiles, modules, root policies, audit logs, snapshots, applications, translation cache).
-3. **Rust `eframe` / `egui`** (Planned M5) for the native desktop launcher (`anr-launcher`) with a Linear-inspired minimal UI and headless `Xvfb` smoke-testability.
+3. **Rust `eframe` / `egui`** for the native desktop launcher (`anr-launcher`) with a Linear-inspired minimal UI and headless `Xvfb` smoke-testability.
 4. **C/C++/Android Runtime Interop** (Planned M2–M3) where existing Android/Mesa ABIs require native symbols (`anr-su`, `native-bridge`, `graphics-bridge`).
 
 ## Consequences

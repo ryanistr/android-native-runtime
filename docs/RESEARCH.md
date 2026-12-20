@@ -1,37 +1,18 @@
-# Comparative Upstream Research (`F-01`)
+# Foundation assessment
 
-This document evaluates upstream Android runtime, binary translation, graphics, Google services, and root management projects to inform the architecture of `android-native-runtime`.
+This is a source and licensing screen for the [provider decision](adr/ADR-0005-shared-provider.md). It is not redistribution approval or a benchmark. Check exact revisions, subcomponents, images and device-specific terms before adoption.
 
-## 1. Runtime & Virtualization Foundations
+| Upstream | Execution model and license considerations | Decision |
+|---|---|---|
+| [Waydroid](https://github.com/waydroid/waydroid) | Containerized Android on Linux, [session management](https://github.com/waydroid/waydroid/blob/main/tools/actions/session_manager.py) and [application actions](https://github.com/waydroid/waydroid/blob/main/tools/actions/app_manager.py). GPL-3.0-or-later tools, separate image terms. | Evaluate externally first. Confirm Binder, graphics, UID mapping and versioned interfaces. An x86 image alone does not provide ARM64 execution. |
+| [AOSP](https://source.android.com/docs/setup/about/licenses) and [Android-x86](https://www.android-x86.org/) | Full Android userspace and x86 port. Mixed licenses including Apache-2.0 platform code and GPL kernel components. | Use AOSP contracts and retain framework services. A custom distribution adds long-term HAL and security maintenance. |
+| [QEMU](https://www.qemu.org/docs/master/user/main.html) | User-mode AArch64 guest on x86-64 host or full-system emulation. GPLv2 with component exceptions. | Useful for differential CPU testing. Linux syscall translation alone does not meet Android JNI or native bridge requirements. |
+| [FEX](https://github.com/FEX-Emu/FEX/blob/main/Readme.md) and [Box64](https://github.com/ptitSeb/box64) | Primarily x86 guests on other hosts including ARM64. MIT top-level licenses. | Wrong direction for this project. Learn from ABI thunking and caching. |
+| [Android Native Bridge](https://android.googlesource.com/platform/art/+/refs/heads/main/libnativebridge/) | ART integration contract for foreign libraries. The interface does not supply the ISA translator. | Test load, lookup, trampolines, namespace linking, callbacks, TLS and signals. Require documented support and usage rights before evaluating Houdini or libndk_translation. Do not redistribute them. |
+| [Remill](https://github.com/lifting-bits/remill), [rev.ng](https://github.com/revng/revng), [McSema](https://github.com/lifting-bits/mcsema) | Lifting and static analysis. Top-level licenses Apache-2.0, GPLv2 and AGPLv3 respectively. McSema is archived. | Offline research only. Code discovery, dynamic libraries, exceptions and generated code remain runtime problems. |
+| [LLVM](https://llvm.org/docs/ORCv2.html) and [Cranelift](https://cranelift.dev/) | Code-generation infrastructure with Apache-2.0 and LLVM exception terms. | Compare compile latency, code quality and maintainability only after correct guest decoding, memory ordering and ABI semantics exist. |
+| [Mesa](https://docs.mesa3d.org/license.html) | RADV, ANV and GLES drivers. Component-specific licenses, predominantly permissive. | Prefer direct acceleration after validating gralloc, fences, DMA-BUF, presentation and actual renderer. |
+| [microG](https://github.com/microg/GmsCore) | Open implementation of selected Play service APIs, Apache-2.0 core. | Assess supported APIs individually. No certification or integrity assumption. Use only legitimate provisioning. |
+| [Magisk](https://github.com/topjohnwu/Magisk), [KernelSU](https://github.com/tiann/KernelSU), [APatch](https://github.com/bmax121/APatch) | GPLv3 top-level licenses. Boot-image or kernel modifications are a poor fit for a shared Linux kernel. | Evaluate documented module formats independently. No host kernel hooks or embedded upstream code. Third-party Waydroid root scripts require separate provenance and confinement review. |
 
-| Project | Mechanism | Graphics / ABI | Pros | Cons / Limitations | Assessment |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Waydroid** | LXC container sharing host Linux kernel; runs LineageOS/AOSP userspace | Native Mesa/DRM/Wayland via binder & gralloc; `libndk_translation` / `libhoudini` | Near-native GPU & IPC performance; low memory overhead | Requires binder/ashmem kernel support; LXC root scripts lack strict host boundary | **Selected foundation pattern** (containerized namespaces + Mesa) |
-| **Android-x86** | Full OS distribution for x86 hardware / VMs | Direct DRM/Mesa or virtio-gpu in VM | Mature x86 AOSP patches | Heavy VM overhead if virtualized; awkward desktop app integration | Reference for x86 AOSP patches |
-| **AOSP** | Official Android Open Source Project | Standard Android HALs, ART, Bionic, Binder | Authoritative upstream source | Requires container/desktop HAL adaptation | Upstream userspace base |
-| **QEMU** | Full-system or user-mode emulation | `virtio-gpu` / `virgl` / Venus | Strong isolation; runs unmodified ARM64 kernels | High CPU overhead for full-system ARM64; user-mode useful for standalone tools | Secondary tool (standalone CLI/module tool fallback) |
-
-## 2. ARM64-to-x86-64 Binary Translation & Lifting
-
-| Project | Approach | Use Case | Assessment |
-| :--- | :--- | :--- | :--- |
-| **FEX-Emu** | Dynamic JIT + AOT/thunks for `aarch64` -> `x86_64` Linux | High-performance ARM64 Linux gaming | Strong reference for thunking & JIT/AOT caching |
-| **Box64** | Dynamic recompiler + host library wrapping | Running `aarch64` binaries with native `x86_64` libs | Excellent native-bridge wrapping pattern |
-| **Remill / rev.ng / McSema** | Static lifting to LLVM IR | Offline AOT binary analysis/recompilation | Useful for offline AOT optimization passes; too heavy for cold JIT |
-| **`libndk_translation` / `libhoudini`** | Android NDK-level ARM64-to-x86-64 native bridge | Direct ART/JNI integration inside Android | Standard in-container native bridge target |
-
-## 3. Graphics & Google Services
-
-- **Mesa (Vulkan/GLES, DMA-BUF, Gralloc):** Essential for zero-copy hardware-accelerated rendering on Linux `x86_64` via Wayland/X11.
-- **microG:** Open-source reimplementation of Google Play Services APIs. Useful for compatibility with apps requiring GMS APIs without proprietary Google apps, though it cannot satisfy hardware-backed Play Integrity (`MEETS_STRONG_INTEGRITY`).
-
-## 4. Root & Module Management Research (Section 20.1)
-
-| Framework | License | Core Mechanism | Container Suitability |
-| :--- | :--- | :--- | :--- |
-| **Magisk** | GPL-3.0 | `magiskinit`, `magiskd`, Magic Mount / OverlayFS, Zygisk | `boot.img` patching inapplicable; GPL-3.0 incompatible with clean-room host crates |
-| **KernelSU** | GPL-3.0 | In-kernel `su` & OverlayFS hooks via GKI/Kprobes/LKM + `ksud` | **Unsuitable:** loads hooks into shared host Linux kernel, breaking host isolation |
-| **APatch** | GPL-3.0 | `KernelPatch` binary kernel patching (ARM64 only) | **Unsuitable:** ARM64-only and patches physical kernel/boot images |
-| **Waydroid Root Scripts** | MIT / GPL-3.0 | Injects Magisk binaries & `init.rc` hooks into LXC images | Demonstrates container `init` injection, but lacks strict host policy & namespace isolation |
-
-**Conclusion:** Implement a **clean-room, container-native root and OverlayFS orchestrator** in Rust (`runtime-core`, `root-manager`, `module-engine`, `anr-su`) that supports conventional Magisk/KernelSU module structures (`module.prop`, `system/`, `customize.sh`, `post-fs-data.sh`, `service.sh`, `system.prop`) without linking GPL-3.0 code or loading kernel modules into the host.
+The most urgent maintenance risk is owning a custom Android stack before one unmodified app runs. Pin the provider, Android image and driver versions first. Maintain an unmodified baseline alongside every optimization.

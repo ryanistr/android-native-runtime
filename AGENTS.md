@@ -4,11 +4,9 @@ This file defines mandatory engineering rules, security boundaries, and interfac
 
 ## 1. Status Discipline (Implemented vs. Planned)
 
-Always clearly distinguish:
-- **Implemented (M1–M4):** `crates/runtime-core`, `crates/application-storage`, `crates/translation-cache`, `crates/binary-translator`, `crates/native-bridge`, `crates/graphics-bridge`, `crates/input-bridge`, `crates/root-manager`, `crates/anr-su`, `crates/module-engine`, `crates/package-manager`, `crates/anr-cli`, documentation, and ADRs.
-- **Proposed / Planned (M5):** `launcher`, `packaging`.
+The repository contains a host CLI, egui launcher, Linux sandbox tests and experimental bridges. Read docs/READINESS.md and docs/ROADMAP.md before claiming completion. Record host tests, guest integration and hardware results separately. Label unobserved capabilities unknown. Require real Android process, service, package and frame evidence for execution claims. Never present synthetic fixtures as gameplay.
 
-Never fabricate benchmark numbers, compatibility test results, or claims for unimplemented components.
+Default to private repositories. Verify authenticated owner, remote and visibility before pushing. Stop publication on a visibility mismatch. Keep APKs, proprietary services, credentials and private traces out of Git. Preserve upstream history and licensing in any provider mirror.
 
 ## 2. Clean-Room & Security Policies
 
@@ -18,7 +16,9 @@ Never fabricate benchmark numbers, compatibility test results, or claims for uni
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
 5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Each active runtime profile runs a single persistent, shared headless Android userspace managed by the Rust daemon (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
 6. **Minimal Headless Android Distribution (`F-60`):** Strip Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
-7. **External GMS Provisioning & Public Repo Policy (`F-61`, Implemented M3–M4):** Public repository hosting is permitted (per user's explicit override). However, NEVER commit proprietary binaries, APKs, Google binaries (GMS, Play Store, GSF, DroidGuard), or credentials to the repository. External provisioning only; share GMS processes across apps in the same runtime instance without spoofing or fabricating attestation verdicts.
+7. **External services (F-61):** Support lawful external provisioning only. Android manages shared Google processes. Require legitimate WebView and authentication checks and distinguish missing services from actual integrity decisions.
+8. **Isolation:** Require verified package identity and profile ownership before any mutation. Keep the default guest unrooted. Never execute untrusted code through the host CLI. Require real guest confinement and private mount propagation before enabling modules.
+9. **Baseline first:** Follow ADR 0005. Reuse an existing Android provider and demonstrate dynamic ARM64 execution before AOT. Keep the Rust host and Android provider independently testable. Preserve the full suite and add failures as regression tests.
 
 ## 3. Interface Contracts
 
@@ -33,7 +33,7 @@ Never fabricate benchmark numbers, compatibility test results, or claims for uni
 | `5` | `BootFailure` | Runtime boot timeout or crash loop (Safe Mode triggered) |
 | `6` | `IpcUnreachable` | Daemon / Unix domain socket unreachable |
 
-### 3.2 Host-to-Container & Launcher-to-Daemon IPC (`runtime-core::proto`)
+### 3.2 Target host-to-Container & Launcher-to-Daemon IPC (`runtime-core::proto`)
 
 - **Transport:** Line-delimited JSON-RPC 2.0 over Unix Domain Socket.
 - **Host path:** `$XDG_RUNTIME_DIR/android-native-runtime/rootsvc.sock` (fallback: `/tmp/android-native-runtime-$UID/rootsvc.sock`).
@@ -42,7 +42,7 @@ Never fabricate benchmark numbers, compatibility test results, or claims for uni
 
 ### 3.3 SQLite Schema (`~/.local/share/android-native-runtime/state.db`)
 
-Managed by `application-storage::db::StateDb`:
+Current host schema managed by `application-storage::db::StateDb`. Package-only keys need a migration before multi-profile use.
 - `profiles(id PK, name, kind CHECK('default'|'rooted'|'custom'), root_enabled, active, created_at)`
 - `modules(id, version, version_code, name, author, description, dependencies_json, conflicts_json, enabled, profile_id, installed_at, PK(id, profile_id))`
 - `root_policies(profile_id, package_name, uid, decision CHECK('allow'|'deny'|'prompt'), updated_at, PK(profile_id, package_name))`

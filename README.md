@@ -1,62 +1,10 @@
 # android-native-runtime
 
-A general-purpose Android application and gaming compatibility runtime for Linux `x86_64`, combining containerized Android execution, hybrid AOT/JIT ARM64-to-x86-64 binary translation, native GPU/input bridges, isolated application and profile storage, and a clean-room integrated root and systemless module management subsystem.
+**Development prototype.** This Rust workspace provides a CLI, egui launcher, APK inventory, translation experiments and host-side policy tools. It cannot currently boot Android or independently run ARM64 games. The optional [ADB launch path](docs/COMPATIBILITY.md#5-launch-on-a-configured-android-guest) requires a separately installed guest package.
 
-> [!NOTE]
-> **Implementation status** — The workspace contains 13 Rust crates. App launch requires a [configured Android guest](docs/COMPATIBILITY.md#5-launch-on-a-configured-android-guest) with the package installed. Local APK import alone cannot run Android apps.
+**Use disposable data only.** Removing an app can delete another profile’s files. Import does not establish APK authenticity. Avoid untrusted modules, host root and real account credentials. Status output can reflect configuration without a running guest.
 
-## Target architecture
-
-```text
-anr-launcher (egui, M5) / anr (CLI, M4)
-  │
-  ▼  Unix Domain Socket JSON-RPC 2.0 (rootsvc.sock)
-Host Runtime Orchestrator
-  ├── runtime-core (M1: namespaces, seccomp-bpf, cap-drop, OverlayFS, lifecycle, policy)
-  ├── application-storage (M1: ~/.local/share/android-native-runtime/, SQLite state.db)
-  ├── root-manager / module-engine (M3)
-  └── package-manager (M4)
-  │
-  ▼  [CLONE_NEWUSER + CLONE_NEWNS + PR_SET_NO_NEW_PRIVS + cap-drop + seccomp-bpf + OverlayFS]
-Android Container
-  ├── anr-su / rootsvc + boot hooks (M3)
-  └── binary-translator / native-bridge / graphics-bridge / input-bridge (M2)
-```
-
-## Milestone Status
-
-| Milestone | Scope | Status |
-| :--- | :--- | :--- |
-| **M1** | Repo, Docs, ADRs, `runtime-core`, `application-storage` | **Implemented (M1)** |
-| **M2** | `binary-translator`, `native-bridge`, `translation-cache`, `graphics-bridge`, `input-bridge`, benchmark harness | Crates present |
-| **M3** | `root-manager`, `anr-su`, `module-engine`, Play Integrity & compat diagnostics | Crates present |
-| **M4** | `package-manager`, `anr-cli` (`anr`), e2e validation suite | CLI and repository tests present |
-| **M5** | `launcher` (`anr-launcher` egui), Linux `.deb` / `.tar.gz` packaging | Launcher and packaging scripts present |
-
-## Workspace Layout
-
-```text
-android-native-runtime/
-├── Cargo.toml
-├── README.md
-├── AGENTS.md
-├── docs/
-│   ├── PROJECT_VISION.md
-│   ├── ARCHITECTURE.md
-│   ├── RESEARCH.md
-│   ├── ROADMAP.md
-│   ├── COMPATIBILITY.md
-│   ├── BENCHMARKS.md
-│   ├── SECURITY.md
-│   └── adr/
-│       ├── ADR-0001-tech-stack.md
-│       ├── ADR-0002-foundation-selection.md
-│       ├── ADR-0003-root-security-boundary.md
-│       └── ADR-0004-overlayfs-profiles.md
-└── crates/
-    ├── runtime-core/          # Implemented (M1)
-    └── application-storage/   # Implemented (M1)
-```
+Read [current evidence and blockers](docs/READINESS.md), [project vision](docs/PROJECT_VISION.md), [architecture](docs/ARCHITECTURE.md), [provider decision](docs/adr/ADR-0005-shared-provider.md), [roadmap](docs/ROADMAP.md) and [security requirements](docs/SECURITY.md).
 
 ## Build & Test
 
@@ -64,16 +12,13 @@ android-native-runtime/
 - Rust toolchain (`cargo`, `rustc`, edition 2021)
 - `libsqlite3-dev` (`pkg-config --libs sqlite3`)
 - Linux kernel with user namespaces (`unshare -Umr`), `tmpfs`, and `overlay` support for sandbox and OverlayFS integration tests
+- Graphics diagnostics tests also expect Xvfb, Mesa drivers and GL, EGL, GLES and Vulkan libraries.
 
 ### Commands
 
 ```bash
-cargo check --workspace --all-targets
-cargo test --workspace
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace --no-fail-fast
 ```
 
-## Policy & Clean-Room Commitments
-
-- **Clean-Room Root & Module Subsystem:** Zero GPL-3.0 code from Magisk, KernelSU, or APatch is linked or embedded in host crates.
-- **Non-Spoofing & Anti-Cheat Policy:** No Play Integrity verdict spoofing, hardware attestation fabrication, or anti-cheat/DRM bypasses are implemented.
-- **APK Integrity:** Original APKs and cryptographic signatures are preserved untouched.
+These commands validate host components. A full Linux VM can provide namespace and mount support for the Rust tests. It does not replace the separate Android integration environment.

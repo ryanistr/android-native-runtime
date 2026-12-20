@@ -1,30 +1,19 @@
-# Roadmap (`M1`–`M6`)
+# Delivery roadmap
 
-| Milestone | Name | Features Covered | Status |
-| :--- | :--- | :--- | :--- |
-| **M1** | Repo, Docs, Storage & Sandbox Core | `F-01`, `F-02`, `F-03`, `F-04`, `F-13`, `F-16`, `F-17`, `F-18`, `F-19`, `F-20`, `F-28`, `F-35`, `F-36`, `F-37`, `F-44`, `F-46`, `F-59`, `F-60` | **Implemented (M1)** |
-| **M2** | Translation, Graphics, Input & Native Bridges | `F-05`, `F-06`, `F-07`, `F-08`, `F-09`, `F-10`, `F-11`, `F-14`, `F-15`, `F-45` | Proposed / Planned |
-| **M3** | Controlled Root, `anr-su` & Module Engine | `F-21`–`F-27`, `F-29`–`F-34`, `F-38`, `F-39`, `F-41`–`F-43`, `F-61`, `F-63`, `F-64` | Proposed / Planned |
-| **M4** | Package Manager & `anr` CLI | `F-12`, `F-40`, `F-57`, `F-62` | Proposed / Planned |
-| **M5** | `egui` Desktop Launcher & Packaging | `F-47`–`F-56`, `F-58` | Proposed / Planned |
-| **M6** | Final E2E Pass & Adversarial Hardening | Full `TEST_READY.md` Tiers 1–5 verification | Proposed / Planned |
+Current gate: **Phase 1 has no demonstrated Android execution baseline.** Past M1–M6 labels track host development. Use the [13 acceptance checks](READINESS.md) to decide release readiness. A passing component suite cannot close an Android gate.
 
-## Milestone Details
+| Phase | Required work | Exit evidence |
+|---|---|---|
+| 0. Foundation | Resolve private hosting, root license and upstream provenance. Review provider and image licenses, security model and supported versions. | Private remote verified, reproducible provider manifest with pinned revisions, licenses and image hashes |
+| 1. Unrooted baseline | Boot an unmodified Waydroid session on a disposable compatible Linux host. Validate user mapping and Binder before enabling apps. Implement provider liveness, package sessions, task observation and stop. | Clean boot log, guest fingerprint, signed open-source x86-64 app launch, real surface and input, repeat after shutdown. Run two apps on one boot and close one independently. |
+| 2. ARM64 execution | Evaluate a legitimately distributable Android Native Bridge. Compare dynamic translation with a native reference before AOT. | ARM64-only JNI fixture loads and returns correct results across threads, signals, TLS, NEON, atomics, callbacks, indirect branches and relocations. Record failures and overhead. |
+| 3. Packages and data | Fix profile ownership before real data. Delegate split transactions and signer verification to PMS. Reconcile package events, snapshots and cache context. | Correct upgrade, rejected wrong signer, interrupted update, retained saves, asset-only cache reuse and native update retranslation |
+| 4. Services | Validate networking, WebView, Keystore and permitted external GMS. Keep the no-GMS path working. | Redacted callback and licensing results, service identity across apps, separate unavailable/unknown/denied statuses |
+| 5. Games | Start with redistributable GLES and Vulkan games. Inspect a legally obtained HSR release only after the open-source gate. | Package and split versions, ABIs, actual native dependencies, permissions, login, first interactive frame, resource update and restart. Record official integrity blockers and stop there. |
+| 6. Optimization | Profile dynamic execution first. Benchmark AOT, cache policy, buffer sharing and headless image changes separately. | Differential correctness, service regressions and measured cold/warm cost for each change |
+| 7. Desktop | Connect the existing launcher to the supervisor. Implement per-game display, input, controller, audio, clipboard, notifications and independent windows. | Two active windows, correct input focus, frame pacing, clean close and tested recovery |
+| 8. Comparison | Run [benchmark protocol](BENCHMARKS.md). | Matched runs, raw traces and documented exclusions for four environments |
 
-### M1: Repo, Docs, Storage & Sandbox Core (**Implemented**)
-- Local git repository and Cargo workspace (`crates/runtime-core`, `crates/application-storage`).
-- Full documentation and ADR suite (`docs/`, `docs/adr/`).
-- Namespace/capability/seccomp-bpf sandbox, OverlayFS assembler, `LifecycleManager` + `SharedRuntimeDaemon` (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`, concurrent sessions, service readiness, idle shutdown, Safe Mode), `MinimalDistributionSpec` (`F-60`), and anti-cheat/non-spoofing policy gate.
-- Persistent storage layout (`~/.local/share/android-native-runtime/`), SQLite `state.db`, profile manager (`default` unrooted profile), snapshot store, and per-app storage.
+## Independent root and module milestone
 
-### M2: Translation, Graphics, Input & Native Bridges (**Planned**)
-- `binary-translator`, `translation-cache`, `native-bridge`, `graphics-bridge`, `input-bridge`, and reproducible benchmark runner.
-
-### M3: Controlled Root, `anr-su` & Module Engine (**Planned**)
-- `root-manager` host policy/audit daemon over `rootsvc.sock`, `anr-su` in-container client, `module-engine` (`module.prop`, safe ZIP extraction, sandboxed `customize.sh`, dependency/collision checks, boot hooks, Safe Mode rollback), external GMS provisioning & shared GMS monitoring (`F-61`), runtime-level root/modules with per-app isolation (`F-63`), and granular Play Integrity diagnostics (`F-64`).
-
-### M4: Package Manager & `anr` CLI (**Planned**)
-- `package-manager` (APK/split-APK parsing, Play Store app sync + local APK fallback `F-62`, signature preservation, decoupled updates) and `anr-cli` (`--json`, canonical exit codes).
-
-### M5: `egui` Desktop Launcher & Packaging (**Planned**)
-- `anr-launcher` (`eframe`/`egui`) and `.deb` / `.tar.gz` distribution packaging.
+After the unrooted baseline, verify the guest UID map, SELinux policy, mount propagation, capability restrictions and network isolation. Authenticate package identity inside Android. Add guest-only authorization, prompts and audit records. Validate profile overlays, dependency checks, restricted lifecycle hooks, ARM64 module handling and versioned rollback using licensed open-source fixtures. Require an unrooted negative control, a failed module boot and recovery, persistence across an APK update and denied host file writes. Neither a desktop switch nor a passing host hook test proves Android root compatibility.

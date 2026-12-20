@@ -1,6 +1,6 @@
 # ADR-0003: Clean-Room Root & Host Security Boundary
 
-- **Status:** Accepted (Boundary Implemented M1; `rootsvc` / `anr-su` Planned M3)
+- **Status** — Target controls. Guest enforcement remains unverified.
 - **Date:** 2026-12-20
 
 ## Context
@@ -15,5 +15,5 @@ Users need optional Android root and module support without patching `boot.img` 
 
 ## Consequences
 
-- Android root operations cannot escalate to host Linux `root` or load host kernel modules.
+- Android root operations must never escalate to host Linux `root` or load host kernel modules.
 - Host policy store (`state.db`) remains the single source of truth for per-app `Allow`/`Deny`/`Prompt` decisions and audit logs.
