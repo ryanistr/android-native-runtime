@@ -3,6 +3,16 @@
 **Release decision for 3b61b46 — engineering required before user acceptance testing.**
 The first missing milestone is Phase 1, a reproducible Android boot and app execution baseline. No end-to-end section 21 criterion has been demonstrated in full. This does not imply every component failed a test.
 
+## Follow-up on the host fixes
+
+The findings below describe the original audit at 3b61b46. The follow-up enforces package ownership, explicit sharing and Android user selection. Local writes use private staging, signer checks and rollback on database commit failure. An interrupted directory swap can leave `apk.previous` for manual reconciliation. Cache eviction still operates per package. Do not treat metadata snapshots as save backups.
+
+Host policy status is separate from Android checks. The production su commands refuse host execution. Binder probing no longer selects a mock implicitly. Experimental lowering supports a small X0 arithmetic leaf subset and rejects unimplemented operations. None of this establishes native execution of a game.
+
+See [the guest procedure](COMPATIBILITY.md#5-launch-on-a-configured-android-guest) for profile assignment and account settings. The repository owner explicitly authorized public main for these changes. Live Android, Google sign-in, rendering, user isolation and comparative performance remain open.
+
+At cd7ccb2, the locked offline workspace check passed and all 100 Rust tests passed with zero ignored or filtered. Four integration binaries (CLI contracts, module validation, module engine and core tests) ran under a Debian Linux VM with real mounts and namespaces. The remaining tests ran on the host, including temporary signed archives verified by apksigner and an ADB command contract with a stand-in. Xvfb smoke verification covered nine views. Screenshots of four signed manifest fixtures exercise the UI only.
+
 ## What was measured
 
 - GitHub reported public visibility for `ryanistr/android-native-runtime`. The project is an independent Rust workspace with only an origin remote. There is no checked-in Waydroid source lineage or Android image. Cargo declares Apache-2.0 but there is no root LICENSE file. Resolve visibility, provenance and distribution terms before publication.

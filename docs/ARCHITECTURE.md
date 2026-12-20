@@ -1,19 +1,20 @@
 # Shared Android runtime architecture
 
-## Current data flow at 3b61b46
+## Current data flow
 
 ```mermaid
 flowchart LR
-    UI[egui launcher] --> Model[Local lifecycle model]
+    UI[egui launcher] --> Model[Profile to guest serial and Android user]
     CLI[anr runtime start] --> RPC[Host root RPC server]
     UI --> PM[Host package manager]
     CLI --> PM
     PM --> Store[SQLite and APK copies]
-    PM --> ADB[Optional adb am start -W]
+    PM --> ADB[Check services and APK bytes, enable or launch per user]
+    Model --> ADB
     ADB --> Guest[Previously provisioned guest with app installed]
 ```
 
-The host server does not provision the guest. Import, guest installation and activity launch are distinct operations. The guest must be trusted and dedicated to the profile. Name matching alone does not establish that the imported binary ran. See [the audit](READINESS.md).
+The host server does not provision the guest. Import, guest installation and activity launch are distinct operations. One local owner can grant read access to a package to other profiles. Profiles can target different users on one trusted guest. Android owns app data, login and account management. The launcher checks installed APK bytes before requesting an activity. See [the audit](READINESS.md).
 
 ## Target design
 

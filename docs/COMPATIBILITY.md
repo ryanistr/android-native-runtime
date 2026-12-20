@@ -47,24 +47,36 @@ The old command translated a generated instruction sequence. Its 17-byte output 
 
 ## 5. Launch on a configured Android guest
 
-The CLI and desktop launcher can request an activity on an existing Android guest.
-Use a dedicated trusted guest per profile. Install Android platform tools and GNU
-coreutils on the host. Run `adb devices` and select an authorized guest. The package
-must already be installed in Android and imported into the active ANR profile.
-Local import does not install anything on the guest. ANR matches the package name
-only, so check the guest version and signing identity separately.
+**Experimental.** Use a trusted guest with persistent user storage and an authorized ADB connection. Run `adb devices` and `adb -s SERIAL shell pm list users` to identify existing users. Choose separate users that are already running and unlocked. The host needs Android platform tools, apksigner, Java and GNU coreutils. Import a base APK plus every installed split individually for launch. An outer XAPK can be inventoried but cannot be launched directly.
 
-For the default profile and standard data location, replace the example serial and package.
+### App list and accounts
+
+1. Use **Profiles** to create an unrooted custom profile. For each profile select **Accounts** in **App list**, enter the guest serial and Android user ID, and select **Save target**. Use **Check Android** to check services and user unlock status. An assignment is unique by serial and Android user number. Changing it clears that profile’s sharing grants. Serial aliases or recycled Android user IDs are unsafe. Recheck assignments after guest changes.
+2. **View accounts** opens Android sync settings. **Add Google account** requests Android’s official Google account setup screen. Repeat for multiple accounts if Android permits it. GMS must already be provisioned. Android owns the accounts and authentication UI. A successful settings request does not confirm login or identify the account active inside a game.
+3. Install a legitimate package in Android for the owner user. Import matching files in **App list**. Select the package tile and check another bound profile under **Share with**. Only the owner can update or remove the local package.
+4. Select the other profile from the top menu. On the same guest use **Enable for this Android user** to ask Android Package Manager to reuse existing code. The launcher verifies the owner’s installed APK set before the request and the target user’s set after it. On a different guest, install the matching APK set separately. Revoking a local share removes launcher access only. It leaves Android installations, accounts and data intact.
+5. Choose **Launch**. The launcher checks boot completion, activity, package, window and SurfaceFlinger services, user unlock state, signer, version and the SHA-256 multiset of installed APKs. Success requires an Android `am start -W --user` response for the requested package. This confirms an activity response only.
+
+The profile menu does not reboot Android, switch the Android foreground user, force-stop apps or restart SystemUI. Android may block activities for background users or display them only in a different session. Use separate visible guest sessions if necessary. Two users on one guest share package code and updates. Use separate guests for different root or OS policies. Authentication expiry, account selection and session lifetime depend on Android and the app. No guarantee of uninterrupted login is possible.
+
+### Example with existing users 0 and 10
 
 ```sh
-root="${XDG_DATA_HOME:-$HOME/.local/share}/android-native-runtime"
-printf '%s\n' 'emulator-5554' > "$root/profiles/default/adb-serial"
-anr --json app launch org.example
+anr profile switch default
+anr profile bind emulator-5554 0
+anr app install base.apk --split config.arm64_v8a.apk
+# Create the unrooted profile "second" in Profiles first.
+anr profile switch second
+anr profile bind emulator-5554 10
+anr profile accounts show
+anr profile accounts add-google
+anr profile switch default
+anr app share org.example second
+anr profile switch second
+anr app enable-shared org.example
+anr app launch org.example
 ```
 
-The command uses `adb -s SERIAL shell am start -W` with a package-scoped launcher
-intent. Success requires exit zero, `Status: ok` and an activity belonging to the
-requested package. An unavailable guest or unconfirmed launch returns exit 6.
-The host timeout is 30 seconds. Android may bring an existing activity to the front.
-This operation does not boot a guest, verify rendered frames or create a host session.
-The CLI integration test uses a stand-in for ADB. Live guest verification remains open.
+The old `profiles/default/adb-serial` file selects user 0 only while there are no explicit bindings. The CLI contract test uses a stand-in that checks command arguments and ordering. Live verification still requires two separate Android users, distinct saves, returning to the original account, visible windows and a check that SystemUI and system_server retained their PIDs.
+
+The App list ribbon, focused view and searchable grid adapt the layout of [AZenith ZXGameSpace](https://github.com/Liliya2727/AZenith/tree/e574fdf/manager/app/src/main/java/zx/azenith/ui/gamespace) to egui. The backdrop is drawn in Rust. Tiles use package-derived initials until native application labels and icons can be resolved.
