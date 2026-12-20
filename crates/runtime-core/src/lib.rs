@@ -1,3 +1,4 @@
+pub mod distribution;
 pub mod exit_codes;
 pub mod lifecycle;
 pub mod overlayfs;

@@ -46,7 +46,8 @@ This document describes the system architecture of `android-native-runtime`, dis
   - `proto`: JSON-RPC 2.0 request/response/error schemas and typed payloads for all 15 `rootsvc.sock` methods.
   - `sandbox`: `PR_SET_NO_NEW_PRIVS`, bounding capability drops (`CAP_SYS_MODULE`, `CAP_SYS_RAWIO`, `CAP_SYS_BOOT`, `CAP_MAC_ADMIN`, `CAP_NET_ADMIN`), classic BPF `seccomp` filter blocking `init_module`, `finit_module`, `kexec_load`, `pivot_root`, `bpf` on `x86_64`, and `unshare -Umr` user/mount namespace execution.
   - `overlayfs`: `OverlaySpec` validation, `lowerdir:upperdir:workdir` option formatting, backend detection (`UserNsTmpfsOverlay`, `LoopExt4Overlay`, `FuseOverlayFs`), ephemeral userns overlay execution, and sparse `ext4` creation via `mke2fs`.
-  - `lifecycle`: `LifecycleManager` state machine (`Stopped -> StartingInit -> ZygoteReady -> BootCompleted -> ShuttingDown -> Stopped`) with automatic `SafeMode` transition on boot timeout or repeated failures.
+  - `lifecycle`: `LifecycleManager` (`BootState`) and `SharedRuntimeDaemon` (`DaemonState`: `Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`, plus `SafeMode`), core service readiness tracking, and concurrent per-profile app session tracking (`F-59`).
+  - `distribution`: `MinimalDistributionSpec` (`F-60`) defining retained core services, preserved auth/permission dialogs, and stripped UI/telephony bloat.
   - `policy`: SELinux context constant (`u:r:runtime_su:s0`), AppArmor profile specification, and `AntiCheatPolicyGate` rejecting spoofing/bypass/signature-mutation actions.
 
 - **`crates/application-storage`**:
@@ -58,7 +59,7 @@ This document describes the system architecture of `android-native-runtime`, dis
 
 ### Proposed / Planned (M2–M5)
 - **M2:** `binary-translator`, `native-bridge`, `translation-cache`, `graphics-bridge`, `input-bridge`.
-- **M3:** `root-manager`, `anr-su`, `module-engine`.
+- **M3:** `root-manager`, `anr-su`, `module-engine` (including external GMS provisioning & shared GMS readiness monitoring).
 - **M4:** `package-manager`, `anr-cli`.
 - **M5:** `launcher` (`anr-launcher` using `eframe`/`egui`).
 
@@ -86,3 +87,30 @@ This document describes the system architecture of `android-native-runtime`, dis
         ├── cache/
         └── translated/
 ```
+
+## 4. Persistent Shared Headless Runtime & External GMS Stack (Section 21)
+
+### 4.1 Shared Runtime Daemon Lifecycle (`F-59`, Implemented M1 Core)
+Rather than booting a separate Android OS instance per game, each active profile runs a **single persistent, shared headless Android runtime** managed by the host Rust daemon:
+
+```text
+Stopped ──► Initializing ──(all core services ready)──► Ready
+   ▲             │                                        │  ▲
+   │        (crash >= threshold)                          ▼  │ (all sessions stopped)
+   │             ▼                                      Active ──► Idle
+   │         SafeMode                                               │
+   └──────────── Stopping ◄─────────────────────────────────────────┘
+```
+
+- **Service Readiness Monitoring:** Before entering `Ready`, the daemon verifies readiness of `init`, `zygote`, `system_server`, `binder`, `ams`, `pms`, `wms`, `surfaceflinger`, `keystore`, `permission_controller`, `webview`, `native_bridge`, and `rootsvc`.
+- **Concurrent App Sessions:** Launching multiple apps in the same profile attaches sessions (`start_session` / `stop_session`) to the already-running runtime without duplicate service initialization, while retaining Android's per-app UID, process, and `applications/<package-name>/` storage isolation.
+- **Idle Shutdown & Crash Recovery:** When the last app stops, the daemon transitions `Active -> Idle` and can cleanly shut down after `idle_timeout_secs`. Repeated crashes trigger `SafeMode` (`overlays_disabled = true`, `root_disabled = true`).
+
+### 4.2 Minimal Headless Android Distribution (`F-60`, Implemented M1 Spec)
+- **Retained:** `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger (or validated alternative), Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
+- **Stripped:** Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps.
+
+### 4.3 External GMS Provisioning Policy (`F-61`, Proposed / Planned M3)
+- Proprietary Google binaries (GMS, Play Store, GSF, Account Manager, DroidGuard) are **never** committed to this repository; users provision them externally.
+- Within a running profile, GMS processes are shared across all apps in that runtime instance and monitored for readiness/diagnostics without spoofing or fabricating attestation verdicts.
+

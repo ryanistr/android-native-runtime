@@ -1,5 +1,9 @@
+use runtime_core::distribution::MinimalDistributionSpec;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::lifecycle::{BootState, LifecycleConfig, LifecycleManager};
+use runtime_core::lifecycle::{
+    BootState, CoreService, DaemonConfig, DaemonState, LifecycleConfig, LifecycleManager,
+    SharedRuntimeDaemon,
+};
 use runtime_core::overlayfs::{
     detect_best_backend, execute_ephemeral_userns_overlay_test, OverlayBackend, OverlaySpec,
 };
@@ -345,3 +349,129 @@ fn policy_gate_blocks_spoofing_and_anticheat_bypass() {
         assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
     }
 }
+
+#[test]
+fn shared_runtime_daemon_lifecycle_sessions_and_idle_shutdown() {
+    let mut daemon = SharedRuntimeDaemon::new(DaemonConfig {
+        profile_id: "default".into(),
+        idle_timeout_secs: 300,
+        max_crashes: 2,
+    });
+
+    assert_eq!(daemon.state(), &DaemonState::Stopped);
+    daemon.start_initializing().unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Initializing);
+
+    // Cannot become Ready while core services are missing
+    assert!(!daemon.all_services_ready());
+    assert!(daemon.finish_initializing().is_err());
+
+    for svc in CoreService::ALL {
+        daemon.mark_service_ready(svc);
+        assert!(daemon.is_service_ready(svc));
+    }
+    assert!(daemon.all_services_ready());
+    daemon.finish_initializing().unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Ready);
+
+    // Concurrent app sessions in the same shared runtime
+    daemon
+        .start_session("com.HoYoverse.hkrpgoversea", 101, 1000)
+        .unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Active);
+    assert_eq!(daemon.active_sessions().len(), 1);
+
+    daemon.start_session("com.example.tool", 102, 1010).unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Active);
+    assert_eq!(daemon.active_sessions().len(), 2);
+
+    // Duplicate active package rejected
+    assert!(daemon.start_session("com.example.tool", 103, 1015).is_err());
+
+    // Stop first session -> still Active
+    assert!(daemon
+        .stop_session("com.HoYoverse.hkrpgoversea", 1020)
+        .unwrap());
+    assert_eq!(daemon.state(), &DaemonState::Active);
+    assert_eq!(daemon.active_sessions().len(), 1);
+
+    // Stop last session -> transitions to Idle
+    assert!(daemon.stop_session("com.example.tool", 1030).unwrap());
+    assert_eq!(daemon.state(), &DaemonState::Idle);
+    assert!(daemon.active_sessions().is_empty());
+
+    assert!(!daemon.should_idle_shutdown(1030 + 299));
+    assert!(daemon.should_idle_shutdown(1030 + 300));
+
+    // Re-attaching from Idle -> Active without rebooting
+    daemon.start_session("com.example.app3", 104, 1100).unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Active);
+
+    daemon.begin_stopping().unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Stopping);
+    daemon.finish_stopping().unwrap();
+    assert_eq!(daemon.state(), &DaemonState::Stopped);
+}
+
+#[test]
+fn shared_runtime_daemon_crash_recovery_and_safe_mode() {
+    let mut daemon = SharedRuntimeDaemon::new(DaemonConfig {
+        profile_id: "rooted".into(),
+        idle_timeout_secs: 60,
+        max_crashes: 2,
+    });
+
+    daemon.start_initializing().unwrap();
+    let s1 = daemon.record_crash("zygote exited unexpectedly");
+    assert_eq!(s1, DaemonState::Stopped);
+    assert_eq!(daemon.consecutive_crashes(), 1);
+    assert!(!daemon.is_safe_mode());
+
+    daemon.start_initializing().unwrap();
+    let s2 = daemon.record_crash("surfaceflinger crashed");
+    assert_eq!(s2, DaemonState::SafeMode);
+    assert!(daemon.is_safe_mode());
+    assert!(daemon.overlays_disabled());
+    assert!(daemon.root_disabled());
+
+    daemon.reset_safe_mode();
+    assert_eq!(daemon.state(), &DaemonState::Stopped);
+    assert!(!daemon.overlays_disabled());
+    assert!(!daemon.root_disabled());
+}
+
+#[test]
+fn minimal_distribution_spec_validates_retained_and_stripped_components() {
+    let spec = MinimalDistributionSpec::default();
+    assert!(spec.validate().is_ok());
+    assert!(spec
+        .stripped_components
+        .contains(&"android_launcher".to_string()));
+    assert!(spec
+        .preserved_ui_activities
+        .contains(&"auth_activities".to_string()));
+
+    let mut missing_core = MinimalDistributionSpec::default();
+    missing_core.retained_core_services.retain(|s| s != "zygote");
+    let err = missing_core.validate().unwrap_err();
+    assert_eq!(err.exit_code(), ExitCode::ValidationError);
+
+    let mut missing_dialog = MinimalDistributionSpec::default();
+    missing_dialog
+        .preserved_ui_activities
+        .retain(|s| s != "auth_activities");
+    assert_eq!(
+        missing_dialog.validate().unwrap_err().exit_code(),
+        ExitCode::ValidationError
+    );
+
+    let mut leaked_bloat = MinimalDistributionSpec::default();
+    leaked_bloat
+        .retained_core_services
+        .push("android_launcher".to_string());
+    assert_eq!(
+        leaked_bloat.validate().unwrap_err().exit_code(),
+        ExitCode::ValidationError
+    );
+}
+

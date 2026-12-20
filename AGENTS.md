@@ -16,6 +16,9 @@ Never fabricate benchmark numbers, compatibility test results, or claims for uni
 2. **No Anti-Cheat / DRM / Play Integrity Bypass:** `runtime-core::policy::AntiCheatPolicyGate` enforces that attestation fabrication, Play Integrity spoofing, anti-cheat bypass, DRM bypass, and APK signature mutation are strictly rejected (`ExitCode::PolicyViolation = 3`).
 3. **Host Isolation:** Android `uid=0` inside the container must remain mapped to an unprivileged host UID via `CLONE_NEWUSER`. Never execute untrusted module scripts (`customize.sh`, `post-fs-data.sh`, `service.sh`) directly on the host.
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
+5. **Persistent Shared Headless Runtime per Profile (`F-59`):** Each active runtime profile runs a single persistent, shared headless Android userspace managed by the Rust daemon (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
+6. **Minimal Headless Android Distribution (`F-60`):** Strip Android Launcher, home screen, wallpaper, boot animation, unused telephony, unnecessary SystemUI, and stock bloat apps while retaining `init`, Bionic, ART, Zygote, System Server, Binder, AMS, PMS, WMS, SurfaceFlinger, Keystore, Permission Controller, WebView, networking/audio/input/storage, Native Bridge, and system/auth/permission dialogs.
+7. **External GMS Provisioning Policy (`F-61`, Planned M3):** Never commit proprietary Google binaries (GMS, Play Store, GSF, DroidGuard) to the repository. External provisioning only; share GMS processes across apps in the same runtime instance without spoofing or fabricating attestation verdicts.
 
 ## 3. Interface Contracts
 
