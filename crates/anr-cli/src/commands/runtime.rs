@@ -489,9 +489,11 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     let ctx = CliContext::open()?;
     let root = ctx.layout.runtime_dir().join("images");
     match (command, args.len()) {
-        ("stage", 3) | ("verify", 2) => {
+        ("fetch", 3) | ("stage", 3) | ("verify", 2) => {
             let id = args.last().unwrap();
-            if command == "stage" {
+            if command=="fetch" {
+                images::fetch(&root,&args[1],id,|name,n|if !json_mode {eprintln!("{name}  {n} bytes");})?;
+            } else if command == "stage" {
                 images::stage(&root, args[1].as_ref(), id)?;
             } else {
                 images::verify(&root, id)?;
@@ -521,7 +523,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
             );
         }
         _ => return Err(CliError::Validation(
-            "expected runtime status | start | stop | config | stage DIR SHA256 | verify SHA256"
+            "expected runtime status | start | stop | config | stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256"
                 .into(),
         )),
     }

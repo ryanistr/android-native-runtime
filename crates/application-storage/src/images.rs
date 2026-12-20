@@ -93,7 +93,7 @@ fn image(src: &Path, expected: &str, dest: Option<&Path>) -> io::Result<()> {
     }
     Ok(())
 }
-fn inspect(src: &Path, id: &str, dest: Option<&Path>) -> io::Result<()> {
+fn read_manifest(src: &Path, id: &str) -> io::Result<(Manifest, Vec<u8>)> {
     directory(src)?;
     let mut data = Vec::new();
     regular(&src.join("manifest.json"))?
@@ -108,6 +108,13 @@ fn inspect(src: &Path, id: &str, dest: Option<&Path>) -> io::Result<()> {
         manifest.format == 1 && manifest.arch == "x86_64",
         "unsupported format or architecture",
     )?;
+    digest(&manifest.system_sha256)?;
+    digest(&manifest.vendor_sha256)?;
+    Ok((manifest, data))
+}
+
+fn inspect(src: &Path, id: &str, dest: Option<&Path>) -> io::Result<()> {
+    let (manifest, data) = read_manifest(src, id)?;
     for (name, expected) in [
         ("system.img", manifest.system_sha256),
         ("vendor.img", manifest.vendor_sha256),
@@ -143,5 +150,122 @@ pub fn stage(root: &Path, src: &Path, id: &str) -> io::Result<()> {
     let tmp = tempfile::tempdir_in(root)?;
     inspect(src, id, Some(tmp.path()))?;
     fs::rename(tmp.path(), target)?;
+    File::open(root)?.sync_all()
+}
+
+// A transport for developer-supplied, independently pinned image sets.
+// No redirects, curl configuration files or manifest-provided paths.
+fn download(
+    base: &str,
+    name: &str,
+    dir: &Path,
+    limit: u64,
+    progress: &mut impl FnMut(&str, u64),
+) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut file = File::create_new(dir.join(name))?;
+    let mut child = Command::new("curl")
+        .args([
+            "--disable",
+            "--proto",
+            "=https",
+            "--globoff",
+            "--location",
+            "--max-redirs",
+            "0",
+            "--fail",
+            "--silent",
+            "--connect-timeout",
+            "20",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "60",
+            "--max-time",
+            "7200",
+            "--url",
+        ])
+        .arg(format!("{base}/{name}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stream = child.stdout.take().unwrap();
+    let result = (|| -> io::Result<()> {
+        let mut buf = vec![0; 128 * 1024];
+        let mut bytes = 0;
+        let mut last = 0;
+        progress(name, 0);
+        loop {
+            let n = stream.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            require(bytes <= limit, "download exceeds size limit")?;
+            file.write_all(&buf[..n])?;
+            if bytes - last >= 8 * 1024 * 1024 {
+                progress(name, bytes);
+                last = bytes;
+            }
+        }
+        progress(name, bytes);
+        Ok(())
+    })();
+    drop(stream);
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "HTTPS transfer failed for {name} ({status})"
+        )));
+    }
+    Ok(())
+}
+
+pub fn fetch(
+    root: &Path,
+    base: &str,
+    id: &str,
+    mut progress: impl FnMut(&str, u64),
+) -> io::Result<()> {
+    digest(id)?;
+    let base = base.trim_end_matches('/');
+    let host = base
+        .strip_prefix("https://")
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    require(
+        !host.is_empty()
+            && !base.contains(['@', '?', '#', '\\'])
+            && !base.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "expected HTTPS directory without credentials, query or fragment",
+    )?;
+    fs::create_dir_all(root)?;
+    directory(root)?;
+    if root.join(id).try_exists()? {
+        return verify(root, id);
+    }
+    let tmp = tempfile::tempdir_in(root)?;
+    let dir = tmp.path();
+    download(base, "manifest.json", dir, 16384, &mut progress)?;
+    let (manifest, _) = read_manifest(dir, id)?;
+    for (name, expected) in [
+        ("system.img", manifest.system_sha256),
+        ("vendor.img", manifest.vendor_sha256),
+    ] {
+        download(base, name, dir, 16 << 30, &mut progress)?;
+        let path = dir.join(name);
+        image(&path, &expected, None)
+            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+        seal(regular(&path)?)?;
+    }
+    seal(regular(&dir.join("manifest.json"))?)?;
+    File::open(dir)?.sync_all()?;
+    fs::rename(dir, root.join(id))?;
     File::open(root)?.sync_all()
 }
