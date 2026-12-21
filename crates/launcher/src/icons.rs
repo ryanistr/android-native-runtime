@@ -53,11 +53,6 @@ pub fn navigation(p: &Painter, c: Pos2, tab: NavTab, color: Color32) {
             line(&[(-5, -2), (0, 3), (5, -2)]);
             line(&[(-9, 3), (-9, 9), (9, 9), (9, 3)]);
         }
-        NavTab::Permissions => {
-            circle(-4., 4., 4.);
-            line(&[(0, 0), (9, -9)]);
-            line(&[(6, -6), (9, -3)]);
-        }
         NavTab::Profiles => {
             circle(0., -4., 3.8);
             line(&[(-8, 9), (-7, 5), (-4, 3), (4, 3), (7, 5), (8, 9)]);

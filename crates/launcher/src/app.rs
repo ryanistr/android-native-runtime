@@ -138,15 +138,12 @@ impl LauncherApp {
                     .show(ui, |ui| {
                         let mut active_pill: Option<(f32, f32)> = None;
                         for tab in NavTab::ALL {
-                            if tab == NavTab::Modules || tab == NavTab::Permissions {
+                            if tab == NavTab::Modules {
                                 continue;
                             }
                             let selected = self.state.active_tab == tab
                                 || (tab == NavTab::Root
-                                    && matches!(
-                                        self.state.active_tab,
-                                        NavTab::Modules | NavTab::Permissions
-                                    ));
+                                    && self.state.active_tab == NavTab::Modules);
                             let label = if tab == NavTab::Root {
                                 "Root & Modules"
                             } else {
@@ -297,9 +294,7 @@ impl LauncherApp {
         match tab {
             NavTab::Apps => views::apps::render(ui, &mut self.state),
             NavTab::Runtime => views::runtime::render(ui, &mut self.state),
-            NavTab::Root | NavTab::Modules | NavTab::Permissions => {
-                views::root::render(ui, &mut self.state)
-            }
+            NavTab::Root | NavTab::Modules => views::root::render(ui, &mut self.state),
             NavTab::Installer => views::installer::render(ui, &mut self.state),
             NavTab::Profiles => views::profiles::render(ui, &mut self.state),
             NavTab::Diagnostics => views::diagnostics::render(ui, &mut self.state),

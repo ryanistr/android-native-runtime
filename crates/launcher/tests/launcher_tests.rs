@@ -74,9 +74,9 @@ fn setup_state() -> (TempDir, LauncherState) {
 }
 
 #[test]
-fn seeds_profiles_and_covers_all_9_tabs() {
+fn seeds_profiles_and_covers_all_8_tabs() {
     let (_tmp, state) = setup_state();
-    assert_eq!(NavTab::ALL.len(), 9);
+    assert_eq!(NavTab::ALL.len(), 8);
     assert_eq!(state.active_profile_id(), "default");
     assert!(!state.root_enabled);
     assert!(state.profiles.iter().any(|p| p.id == "default"));

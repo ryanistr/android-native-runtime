@@ -172,7 +172,7 @@ impl RuntimeHardwareConfig {
     }
 }
 
-/// Sidebar navigation tabs covering all 9 launcher views (F-48..F-56).
+/// Sidebar navigation tabs covering all 8 launcher views (F-48..F-56).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavTab {
     Apps,
@@ -180,20 +180,18 @@ pub enum NavTab {
     Root,
     Modules,
     Installer,
-    Permissions,
     Profiles,
     Diagnostics,
     Recovery,
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 9] = [
+    pub const ALL: [NavTab; 8] = [
         NavTab::Apps,
         NavTab::Runtime,
         NavTab::Root,
         NavTab::Modules,
         NavTab::Installer,
-        NavTab::Permissions,
         NavTab::Profiles,
         NavTab::Diagnostics,
         NavTab::Recovery,
@@ -206,7 +204,6 @@ impl NavTab {
             Self::Root => "Root access",
             Self::Modules => "Modules",
             Self::Installer => "Install module",
-            Self::Permissions => "Permissions",
             Self::Profiles => "Profiles",
             Self::Diagnostics => "Diagnostics",
             Self::Recovery => "Recovery",
