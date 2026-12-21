@@ -187,6 +187,7 @@ pub struct AndroidBootProps {
     pub use_memfd: bool,
     pub sf_default_composition_pixel_format: u32,
     pub berberis_mode: String,
+    pub stub_sensors_hal: bool,
 }
 
 impl AndroidBootProps {
@@ -203,6 +204,7 @@ impl AndroidBootProps {
             use_memfd: true,
             sf_default_composition_pixel_format: 5,
             berberis_mode: "heavy-optimize".to_string(),
+            stub_sensors_hal: true,
         }
     }
 
@@ -218,7 +220,8 @@ impl AndroidBootProps {
              ro.sf.lcd_density={}\n\
              sys.use_memfd={}\n\
              ro.surface_flinger.default_composition_pixel_format={}\n\
-             berberis.mode={}\n",
+             berberis.mode={}\n\
+             waydroid.stub_sensors_hal={}\n",
             self.gralloc,
             self.egl,
             self.vulkan,
@@ -228,7 +231,8 @@ impl AndroidBootProps {
             self.sf_lcd_density,
             self.use_memfd,
             self.sf_default_composition_pixel_format,
-            self.berberis_mode
+            self.berberis_mode,
+            if self.stub_sensors_hal { 1 } else { 0 }
         )
     }
 }
@@ -1026,6 +1030,7 @@ ro.sf.lcd_density=320
 sys.use_memfd=true
 ro.surface_flinger.default_composition_pixel_format=5
 berberis.mode=heavy-optimize
+waydroid.stub_sensors_hal=1
 ";
         assert_eq!(rendered, expected);
     }
