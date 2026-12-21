@@ -283,3 +283,48 @@ fn adv_lnch_01_corrupt_files_validation_and_shortcut_safety() {
     // LNCH-02: generate_desktop_shortcut rejects traversal pkg
     assert!(state.generate_desktop_shortcut("../evil").is_err());
 }
+
+#[test]
+fn one_tap_root_toggle_and_selection_contrast() {
+    let (_tmp, mut state) = setup_state();
+
+    // Theme selection text must be crisp white and distinct from bg_fill.
+    let ctx = eframe::egui::Context::default();
+    launcher::theme::apply_linear_theme(&ctx);
+    let sel = ctx.style().visuals.selection;
+    assert_eq!(sel.stroke.color, eframe::egui::Color32::WHITE);
+    assert_ne!(sel.bg_fill, sel.stroke.color);
+
+    // Starting on default: one-tap ON switches to rooted while keeping default unrooted.
+    assert_eq!(state.active_profile_id(), "default");
+    assert!(!state.root_enabled);
+    state.toggle_root_one_tap(true).unwrap();
+    assert_eq!(state.active_profile_id(), "rooted");
+    assert!(state.root_enabled);
+    assert!(
+        !state
+            .profiles
+            .iter()
+            .find(|p| p.id == "default")
+            .unwrap()
+            .root_enabled
+    );
+
+    // One-tap OFF on rooted disables root on rooted.
+    state.toggle_root_one_tap(false).unwrap();
+    assert_eq!(state.active_profile_id(), "rooted");
+    assert!(!state.root_enabled);
+
+    // From default when rooted exists with root_enabled=false: one-tap ON switches & enables.
+    state.switch_profile("default").unwrap();
+    state.toggle_root_one_tap(true).unwrap();
+    assert_eq!(state.active_profile_id(), "rooted");
+    assert!(state.root_enabled);
+
+    // When rooted profile is deleted: one-tap ON from default creates it and switches.
+    state.switch_profile("default").unwrap();
+    state.delete_profile("rooted").unwrap();
+    state.toggle_root_one_tap(true).unwrap();
+    assert_eq!(state.active_profile_id(), "rooted");
+    assert!(state.root_enabled);
+}

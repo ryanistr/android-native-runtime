@@ -10,38 +10,21 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         "Active profile root policy and modules.",
     );
 
-    let is_default_profile = state.active_profile_id() == "default";
-
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
             let mut desired = state.root_enabled;
-            let resp = theme::smooth_toggle(ui, &mut desired, !is_default_profile);
-            if resp.changed() && !is_default_profile {
-                if let Err(e) = state.set_root_enabled(desired) {
+            let resp = theme::smooth_toggle(ui, &mut desired, true);
+            if resp.changed() {
+                if let Err(e) = state.toggle_root_one_tap(desired) {
                     state.set_status(true, e.to_string());
                 }
             }
-            ui.label(
-                egui::RichText::new("Root")
-                    .strong()
-                    .color(if is_default_profile {
-                        TEXT_MUTED
-                    } else {
-                        TEXT_PRIMARY
-                    }),
-            );
+            ui.label(egui::RichText::new("Root").strong().color(TEXT_PRIMARY));
             ui.label(
                 egui::RichText::new(state.active_profile_id())
                     .size(theme::SMALL)
                     .color(TEXT_MUTED),
             );
-            if is_default_profile {
-                ui.label(
-                    egui::RichText::new("· default stays unrooted")
-                        .size(theme::SMALL)
-                        .color(TEXT_MUTED),
-                );
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::secondary_button(ui, "Refresh").clicked() {
                     if let Err(e) = state.refresh_all() {

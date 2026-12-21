@@ -79,7 +79,7 @@ pub fn apply_linear_theme(ctx: &Context) {
     v.error_fg_color = DANGER;
     v.text_cursor.stroke.color = ACCENT;
     v.selection.bg_fill = PRIMARY;
-    v.selection.stroke = Stroke::new(LINE, PRIMARY);
+    v.selection.stroke = Stroke::new(LINE, Color32::WHITE);
     for (widget, fill, border) in [
         (&mut v.widgets.noninteractive, BG_CARD, BORDER_SUBTLE),
         (&mut v.widgets.inactive, BG_ELEVATED, BORDER_SUBTLE),

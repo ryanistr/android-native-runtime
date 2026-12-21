@@ -641,6 +641,37 @@ impl LauncherState {
         Ok(())
     }
 
+    /// One-tap root toggle that keeps the `default` profile isolated and unrooted.
+    /// Turning root ON from `default` switches to an existing rooted profile (enabling
+    /// root on it if needed) or creates an isolated `Rooted` profile and switches to it.
+    pub fn toggle_root_one_tap(&mut self, desired: bool) -> Result<(), LauncherError> {
+        let active_id = self.active_profile_id().to_string();
+        if active_id != "default" {
+            return self.set_root_enabled(desired);
+        }
+        if !desired {
+            return Ok(());
+        }
+        let target_id = if let Some(existing) = self
+            .profiles
+            .iter()
+            .find(|p| p.id == "rooted")
+            .or_else(|| self.profiles.iter().find(|p| p.kind == ProfileKind::Rooted))
+        {
+            existing.id.clone()
+        } else {
+            let rec = self.create_profile("rooted", "Rooted", ProfileKind::Rooted, true)?;
+            rec.id
+        };
+        if self.active_profile_id() != target_id {
+            self.switch_profile(&target_id)?;
+        }
+        if !self.root_enabled {
+            self.set_root_enabled(true)?;
+        }
+        Ok(())
+    }
+
     pub fn save_default_prompt_action(
         &mut self,
         decision: RootDecision,
