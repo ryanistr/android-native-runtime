@@ -67,34 +67,47 @@ impl LauncherApp {
                         }
                     });
                 });
-                // Status / error banner
-                if let Some((is_err, msg)) = self.state.status_banner.clone() {
-                    ui.add_space(6.0);
-                    let (fg, bg) = if is_err {
-                        (DANGER, DANGER_SOFT)
-                    } else {
-                        (SUCCESS, SUCCESS_SOFT)
-                    };
-                    theme::banner_frame(bg, fg).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui(vec2(ui.available_width() - XL * 5., BUTTON), |ui| {
+            });
+    }
+
+    fn render_status_toast(&mut self, ctx: &egui::Context) {
+        let Some((is_err, msg)) = self.state.status_banner.clone() else {
+            return;
+        };
+        let fg = if is_err { DANGER } else { TEXT_PRIMARY };
+        let border = if is_err { DANGER } else { BORDER_SUBTLE };
+        egui::Area::new(Id::new("status_toast"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0])
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(Stroke::new(LINE, border))
+                    .rounding(RADIUS)
+                    .shadow(Shadow {
+                        offset: vec2(0.0, 6.0),
+                        blur: 16.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(Margin::symmetric(LG, MD))
+                    .show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::secondary_button(ui, "Dismiss").clicked() {
+                                self.state.status_banner = None;
+                            }
+                            ui.add_space(SM);
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(&msg).color(fg))
-                                        .truncate(),
-                                )
-                                .on_hover_text(msg);
+                                    egui::Label::new(
+                                        egui::RichText::new(&msg).size(SMALL).color(fg),
+                                    )
+                                    .wrap(),
+                                );
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if theme::secondary_button(ui, "Dismiss").clicked() {
-                                        self.state.status_banner = None;
-                                    }
-                                },
-                            );
                         });
                     });
-                }
             });
     }
 
@@ -355,6 +368,7 @@ impl eframe::App for LauncherApp {
             });
 
         self.render_live_su_modal(ctx);
+        self.render_status_toast(ctx);
 
         self.frame_count += 1;
 

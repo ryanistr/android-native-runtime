@@ -138,7 +138,7 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui::Response {
-    let size = vec2(44.0, 24.0);
+    let size = vec2(52.0, 28.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -161,17 +161,22 @@ pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui
 
     if ui.is_rect_visible(rect) {
         let radius = rect.height() / 2.0;
-        let off_bg = lerp_color(BG_ELEVATED, BORDER_SUBTLE, hover_t * 0.8);
-        let on_bg = lerp_color(PRIMARY, ACCENT, hover_t * 0.45);
+        let off_base = Color32::from_rgb(0x3A, 0x3F, 0x4B);
+        let off_rim = Color32::from_rgb(0x5A, 0x62, 0x72);
+        let off_bg = lerp_color(off_base, off_rim, hover_t * 0.35);
+        let on_bg = lerp_color(ACCENT, SECONDARY, hover_t * 0.25);
         let mut track_color = lerp_color(off_bg, on_bg, anim_t);
-        let mut thumb_color = TEXT_PRIMARY;
+        let mut rim_color = lerp_color(off_rim, on_bg, anim_t);
+        let mut thumb_color = Color32::WHITE;
         if !enabled {
             track_color = lerp_color(track_color, BG_CARD, 0.55);
+            rim_color = lerp_color(rim_color, BG_CARD, 0.55);
             thumb_color = lerp_color(TEXT_MUTED, BG_ELEVATED, 0.35);
         }
 
         let painter = ui.painter();
         painter.rect_filled(rect, radius, track_color);
+        painter.rect_stroke(rect, radius, Stroke::new(1.0_f32, rim_color));
         if response.has_focus() {
             painter.rect_stroke(
                 rect.expand(2.0),
@@ -179,11 +184,19 @@ pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui
                 Stroke::new(2.0_f32, PRIMARY),
             );
         }
-        let thumb_radius = (rect.height() - 6.0) / 2.0;
+        let thumb_radius = (rect.height() - 8.0) / 2.0;
         let min_x = rect.left() + radius;
         let max_x = rect.right() - radius;
         let thumb_x = min_x + (max_x - min_x) * anim_t;
-        painter.circle_filled(pos2(thumb_x, rect.center().y), thumb_radius, thumb_color);
+        let thumb_center = pos2(thumb_x, rect.center().y);
+        if enabled {
+            painter.circle_filled(
+                thumb_center + vec2(0.0, 1.5),
+                thumb_radius,
+                Color32::from_black_alpha(70),
+            );
+        }
+        painter.circle_filled(thumb_center, thumb_radius, thumb_color);
     }
 
     response

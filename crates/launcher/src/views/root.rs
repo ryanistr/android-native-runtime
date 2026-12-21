@@ -12,18 +12,13 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            let mut desired = state.global_root_enabled;
-            let resp = theme::smooth_toggle(ui, &mut desired, true);
-            if resp.changed() {
-                if let Err(e) = state.set_global_root_enabled(desired) {
-                    state.set_status(true, e);
-                }
-            }
             ui.label(egui::RichText::new("Root").strong().color(TEXT_PRIMARY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::secondary_button(ui, "Refresh").clicked() {
-                    if let Err(e) = state.refresh_all() {
-                        state.set_status(true, e.to_string());
+                let mut desired = state.global_root_enabled;
+                let resp = theme::smooth_toggle(ui, &mut desired, true);
+                if resp.changed() {
+                    if let Err(e) = state.set_global_root_enabled(desired) {
+                        state.set_status(true, e);
                     }
                 }
             });
@@ -47,6 +42,12 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::secondary_button(ui, "Refresh").clicked() {
+                    if let Err(e) = state.refresh_all() {
+                        state.set_status(true, e.to_string());
+                    }
+                }
+                ui.add_space(theme::SM);
                 let status_text = if state.rootsvc_reachable {
                     "Policy service reachable"
                 } else {
