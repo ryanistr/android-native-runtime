@@ -300,7 +300,12 @@ impl ContainerSpec {
                 kind: MountKind::Sysfs,
                 source: Some(PathBuf::from("sysfs")),
                 target: rootfs.join("sys"),
-                options: vec!["nosuid".to_string(), "nodev".to_string(), "noexec".to_string(), "ro".to_string()],
+                options: vec![
+                    "ro".to_string(),
+                    "nosuid".to_string(),
+                    "noexec".to_string(),
+                    "nodev".to_string(),
+                ],
             },
             // Bind mounts for binderfs nodes and GPU render node.
             MountEntry {
@@ -380,7 +385,15 @@ impl ContainerSpec {
                     format!("mount -t proc {source} -o {opts} {target}")
                 }
                 MountKind::Sysfs => {
-                    format!("mount -t sysfs {source} -o {opts} {target}")
+                    // Always enforce read-only hardening so guest ueventd cannot write host /sys.
+                    let mut hardened = vec!["ro", "nosuid", "noexec", "nodev"];
+                    for opt in &entry.options {
+                        let s = opt.as_str();
+                        if s != "rw" && !hardened.contains(&s) {
+                            hardened.push(s);
+                        }
+                    }
+                    format!("mount -t sysfs {source} -o {} {target}", hardened.join(","))
                 }
             };
             commands.push(cmd);
@@ -505,7 +518,15 @@ mod tests {
             m.kind == MountKind::Proc && m.target.ends_with("rootfs/proc")
         }));
         assert!(plan.iter().any(|m| {
-            m.kind == MountKind::Sysfs && m.target.ends_with("rootfs/sys")
+            m.kind == MountKind::Sysfs
+                && m.target.ends_with("rootfs/sys")
+                && m.options
+                    == vec![
+                        "ro".to_string(),
+                        "nosuid".to_string(),
+                        "noexec".to_string(),
+                        "nodev".to_string(),
+                    ]
         }));
     }
 
@@ -625,7 +646,7 @@ mod tests {
                 && c.ends_with("rootfs/proc")
         }));
         assert!(cmds.iter().any(|c| {
-            c.starts_with("mount -t sysfs sysfs -o nosuid,nodev,noexec,ro ")
+            c.starts_with("mount -t sysfs sysfs -o ro,nosuid,noexec,nodev ")
                 && c.ends_with("rootfs/sys")
         }));
 

@@ -428,6 +428,13 @@ fn parse_mount_command(raw: &str) -> Result<ParsedMount, ContainerError> {
     validate_clean_path("mount_source", &source)?;
     validate_clean_path("mount_target", &target)?;
 
+    if fstype == "sysfs" && options.iter().any(|o| o == "rw") {
+        return Err(ContainerError::InvalidPath {
+            label: "mount_command",
+            message: "sysfs mount must be read-only (rw is forbidden)",
+        });
+    }
+
     if fstype == "overlay" {
         for opt in &options {
             if let Some(val) = opt.strip_prefix("lowerdir=") {
@@ -513,27 +520,7 @@ fn apply_mount_step(step: &ParsedMount) -> Result<(), ContainerError> {
         return Ok(());
     }
 
-    let mut flags: libc::c_ulong = 0;
-    let mut data_opts: Vec<&str> = Vec::new();
-    if step.bind {
-        flags |= libc::MS_BIND;
-    }
-    if step.rbind {
-        flags |= libc::MS_BIND | libc::MS_REC;
-    }
-
-    for opt in &step.options {
-        match opt.as_str() {
-            "ro" => flags |= libc::MS_RDONLY,
-            "rw" => {}
-            "nosuid" => flags |= libc::MS_NOSUID,
-            "nodev" => flags |= libc::MS_NODEV,
-            "noexec" => flags |= libc::MS_NOEXEC,
-            "relatime" => flags |= libc::MS_RELATIME,
-            "bind" | "rbind" => {}
-            other => data_opts.push(other),
-        }
-    }
+    let (flags, data_opts) = compute_mount_flags(step);
 
     let c_source = path_to_cstring(&step.source, "mount_source")?;
     let c_target = path_to_cstring(&step.target, "mount_target")?;
@@ -573,6 +560,37 @@ fn apply_mount_step(step: &ParsedMount) -> Result<(), ContainerError> {
     }
 
     Ok(())
+}
+
+fn compute_mount_flags(step: &ParsedMount) -> (libc::c_ulong, Vec<&str>) {
+    let mut flags: libc::c_ulong = 0;
+    let mut data_opts: Vec<&str> = Vec::new();
+    if step.bind {
+        flags |= libc::MS_BIND;
+    }
+    if step.rbind {
+        flags |= libc::MS_BIND | libc::MS_REC;
+    }
+
+    for opt in &step.options {
+        match opt.as_str() {
+            "ro" => flags |= libc::MS_RDONLY,
+            "rw" => {}
+            "nosuid" => flags |= libc::MS_NOSUID,
+            "nodev" => flags |= libc::MS_NODEV,
+            "noexec" => flags |= libc::MS_NOEXEC,
+            "relatime" => flags |= libc::MS_RELATIME,
+            "bind" | "rbind" => {}
+            other => data_opts.push(other),
+        }
+    }
+
+    // Hardening: sysfs must never be mounted writable (prevents guest ueventd writes to host /sys).
+    if step.fstype == "sysfs" {
+        flags |= libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV;
+    }
+
+    (flags, data_opts)
 }
 
 fn rollback_mounts(mounted: &[PathBuf]) {
@@ -864,6 +882,23 @@ mod tests {
 
         let missing = probe_guest_processes(&tmp.path().join("nonexistent"), &probes);
         assert!(missing.iter().all(|s| !s.running && s.pid.is_none()));
+    }
+
+    #[test]
+    fn sysfs_mount_is_always_hardened_read_only() {
+        let parsed = parse_mount_command("mount -t sysfs sysfs /tmp/anr/sys")
+            .expect("parse bare sysfs mount");
+        let (flags, _) = compute_mount_flags(&parsed);
+        let required = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV;
+        assert_eq!(flags & required, required);
+
+        let rw_sysfs = BootPlan {
+            profile_id: "default".to_string(),
+            mount_commands: vec!["mount -t sysfs sysfs -o rw /tmp/anr/sys".to_string()],
+            readiness_probe: ReadinessProbe::core(),
+        };
+        let err = execute_mount_plan(&rw_sysfs, ExecutionMode::DryRun).unwrap_err();
+        assert_eq!(err.exit_code(), ExitCode::ValidationError);
     }
 
     #[test]
