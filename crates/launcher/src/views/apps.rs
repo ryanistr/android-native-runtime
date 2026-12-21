@@ -298,11 +298,7 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
             {
                 state.app_stage = if state.app_stage == i + 1 { 0 } else { i + 1 };
             }
-            if ui
-                .add_enabled(false, Button::new("Launch"))
-                .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
-                .clicked()
-            {
+            if theme::primary_button(ui, "Launch").clicked() {
                 if let Err(e) = state.launch_app(&app.package_name) {
                     state.set_status(true, e.to_string());
                 }
@@ -332,11 +328,7 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
                     ui.add_space((1.0 - stage_eased) * 6.0);
                     ui.set_opacity(0.35 + 0.65 * stage_eased);
                 }
-                if ui
-                    .add_enabled(false, Button::new("Shortcut"))
-                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
-                    .clicked()
-                {
+                if theme::secondary_button(ui, "Shortcut").clicked() {
                     if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
                         state.set_status(true, e.to_string());
                     }
@@ -555,20 +547,12 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                 .on_hover_text(&app.package_name);
             ui.add_space(SM);
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(false, Button::new("Launch"))
-                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
-                    .clicked()
-                {
+                if theme::primary_button(ui, "Launch").clicked() {
                     if let Err(err) = state.launch_app(&app.package_name) {
                         state.set_status(true, err.to_string());
                     }
                 }
-                if ui
-                    .add_enabled(false, Button::new("Shortcut"))
-                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
-                    .clicked()
-                {
+                if theme::secondary_button(ui, "Shortcut").clicked() {
                     if let Err(err) = state.generate_desktop_shortcut(&app.package_name) {
                         state.set_status(true, err.to_string());
                     }

@@ -63,7 +63,33 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     g.render_nodes.join(", ")
                 }
             ));
+            let wl = &state.wayland_report;
+            ui.label(format!(
+                "Wayland: connected={} · display={}",
+                wl.connected,
+                wl.display_name.as_deref().unwrap_or("none")
+            ));
         });
+    });
+
+    ui.add_space(theme::LG);
+
+    theme::card(ui, |ui| {
+        ui.label(
+            egui::RichText::new("Host capabilities")
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(theme::XS);
+        let c = &state.host_caps;
+        ui.label(format!(
+            "binder_device: {} · binderfs_control_present: {} · overlayfs_listed: {}",
+            c.binder_device, c.binderfs_control_present, c.overlayfs_listed
+        ));
+        ui.label(format!(
+            "memfd_available: {} · render_node: {} · kvm_device: {} · userns_available: {}",
+            c.memfd_available, c.render_node, c.kvm_device, c.userns_available
+        ));
     });
 
     ui.add_space(theme::LG);

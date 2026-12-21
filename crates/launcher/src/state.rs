@@ -7,7 +7,8 @@ use application_storage::snapshot::{
 };
 use binary_translator::TranslatorError;
 use graphics_bridge::{
-    probe_gpu_diagnostics, GpuDiagnosticsReport, GpuSelection, GraphicsApi, GraphicsConfig,
+    probe_gpu_diagnostics, probe_wayland_display, GpuDiagnosticsReport, GpuSelection, GraphicsApi,
+    GraphicsConfig, WaylandConnectionReport,
 };
 use input_bridge::{FpsLimiter, InputBridgeError};
 use module_engine::customize::CustomizeConfig;
@@ -26,6 +27,7 @@ use root_manager::policy_store::{RootDecision, RootPolicyRecord, RootPolicyStore
 use root_manager::prompt::{PromptBroker, PromptRequest};
 use runtime_core::lifecycle::{DaemonConfig, SharedRuntimeDaemon};
 use runtime_core::proto::host_socket_path;
+use runtime_core::sandbox::{probe_host_capabilities, HostCapabilities};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -291,6 +293,8 @@ pub struct LauncherState {
     pub audit_logs: Vec<AuditEntry>,
     pub snapshots: Vec<SnapshotRecord>,
     pub gpu_diag: GpuDiagnosticsReport,
+    pub host_caps: HostCapabilities,
+    pub wayland_report: WaylandConnectionReport,
     pub diag_report: Option<DiagnosticsReport>,
     pub rootsvc_reachable: bool,
     pub hook_status_summary: String,
@@ -363,6 +367,8 @@ impl LauncherState {
         }
 
         let gpu_diag = probe_gpu_diagnostics();
+        let host_caps = probe_host_capabilities();
+        let wayland_report = probe_wayland_display(None);
         let global_root_enabled = RootSettings::load_or_default(&layout).global_root_enabled;
 
         let mut state = Self {
@@ -386,9 +392,11 @@ impl LauncherState {
             audit_logs: Vec::new(),
             snapshots: Vec::new(),
             gpu_diag,
+            host_caps,
+            wayland_report,
             diag_report: None,
             rootsvc_reachable: false,
-            hook_status_summary: "idle (not started)".to_string(),
+            hook_status_summary: String::new(),
             artwork: Default::default(),
             vertical_list: false,
             app_stage: 0,
@@ -469,6 +477,15 @@ impl LauncherState {
         let sock = host_socket_path();
         self.rootsvc_reachable = sock.exists() && UnixStream::connect(&sock).is_ok();
 
+        self.gpu_diag = probe_gpu_diagnostics();
+        self.host_caps = probe_host_capabilities();
+        self.wayland_report = probe_wayland_display(None);
+        self.hook_status_summary = Self::derive_hook_status(
+            &self.host_caps,
+            self.rootsvc_reachable,
+            self.global_root_enabled,
+        );
+
         let ext_gms = std::env::var("ANR_EXTERNAL_GMS_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -480,6 +497,23 @@ impl LauncherState {
         )?);
 
         Ok(())
+    }
+
+    fn derive_hook_status(
+        host_caps: &HostCapabilities,
+        rootsvc_reachable: bool,
+        global_root_enabled: bool,
+    ) -> String {
+        let blockers = host_caps.container_blockers();
+        if !blockers.is_empty() {
+            format!("unavailable ({})", blockers.join(", "))
+        } else if !global_root_enabled {
+            "disabled (global root off)".to_string()
+        } else if rootsvc_reachable {
+            "connected".to_string()
+        } else {
+            "ready (service offline)".to_string()
+        }
     }
 
     fn compute_module_resolution(&self, profile_id: &str) -> Result<Vec<String>, String> {
