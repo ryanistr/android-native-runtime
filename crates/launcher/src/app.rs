@@ -123,6 +123,7 @@ impl LauncherApp {
                     .id_salt("navigation")
                     .max_height((ui.available_height() - XXL).max(TARGET))
                     .show(ui, |ui| {
+                        let mut active_pill: Option<(f32, f32)> = None;
                         for tab in NavTab::ALL {
                             let selected = self.state.active_tab == tab;
                             let (r, response) = ui.allocate_exact_size(
@@ -149,14 +150,7 @@ impl LauncherApp {
                                 p.rect_stroke(r, RADIUS, Stroke::new(LINE, PRIMARY));
                             }
                             if selected {
-                                p.rect_filled(
-                                    Rect::from_center_size(
-                                        r.left_center() + vec2(XS, 0.),
-                                        vec2(2., LG),
-                                    ),
-                                    XS,
-                                    PRIMARY,
-                                );
+                                active_pill = Some((r.left() + XS, r.center().y));
                             }
                             let fg = if selected || response.hovered() {
                                 TEXT_PRIMARY
@@ -183,6 +177,21 @@ impl LauncherApp {
                             if response.clicked() {
                                 self.state.active_tab = tab;
                             }
+                        }
+                        if let Some((pill_x, target_y)) = active_pill {
+                            let anim_y = ui.ctx().animate_value_with_time(
+                                Id::new("sidebar_active_pill_y"),
+                                target_y,
+                                0.18,
+                            );
+                            if (anim_y - target_y).abs() > 0.25 {
+                                ui.ctx().request_repaint();
+                            }
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(pos2(pill_x, anim_y), vec2(2.5, LG)),
+                                XS,
+                                PRIMARY,
+                            );
                         }
                     });
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
@@ -297,15 +306,40 @@ impl eframe::App for LauncherApp {
             }))
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
-                ui.painter()
-                    .rect(panel, OUTER, BG_BASE, Stroke::new(LINE, BORDER_SUBTLE));
+                ui.painter().rect_filled(panel, OUTER, BG_BASE);
                 let margin = if panel.width() > XL * 32. { XXL } else { LG };
+                let transition_id = Id::new("active_tab_transition");
+                let tab = self.state.active_tab;
+                let eased = if self.smoke.enabled {
+                    1.0
+                } else {
+                    const DURATION: f64 = 0.18;
+                    let now = ctx.input(|i| i.time);
+                    let start = ctx.data_mut(|d| {
+                        let entry = d
+                            .get_temp_mut_or_insert_with(transition_id, || (tab, now - DURATION));
+                        if entry.0 != tab {
+                            *entry = (tab, now);
+                        }
+                        entry.1
+                    });
+                    let elapsed = (now - start).max(0.0);
+                    let t = (elapsed / DURATION) as f32;
+                    if t < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    theme::ease_out_cubic(t)
+                };
                 Frame::none().inner_margin(margin).show(ui, |ui| {
                     ScrollArea::vertical()
-                        .id_salt(self.state.active_tab.label())
+                        .id_salt(tab.label())
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width().min(MAX_WIDTH));
+                            if eased < 1.0 {
+                                ui.add_space((1.0 - eased) * 10.0);
+                                ui.set_opacity(0.35 + 0.65 * eased);
+                            }
                             self.render_active_view(ui);
                         });
                 });

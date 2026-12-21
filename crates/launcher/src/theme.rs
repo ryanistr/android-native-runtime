@@ -116,10 +116,82 @@ pub fn heading(ui: &mut Ui, title: &str, description: &str) {
     ui.label(RichText::new(description).color(TEXT_MUTED).size(SMALL));
     ui.add_space(LG);
 }
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        ch(a.r(), b.r()),
+        ch(a.g(), b.g()),
+        ch(a.b(), b.b()),
+        ch(a.a(), b.a()),
+    )
+}
+
+pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui::Response {
+    let size = vec2(38.0, 22.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut response) = ui.allocate_exact_size(size, sense);
+    if enabled && response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, *value, ""));
+
+    let anim_t = ui.ctx().animate_bool(response.id, *value);
+    let hover_t = ui
+        .ctx()
+        .animate_bool(response.id.with("hover"), enabled && response.hovered());
+    if (anim_t > 0.0 && anim_t < 1.0) || (hover_t > 0.0 && hover_t < 1.0) {
+        ui.ctx().request_repaint();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() / 2.0;
+        let off_bg = lerp_color(BG_ELEVATED, BORDER_SUBTLE, hover_t * 0.8);
+        let on_bg = lerp_color(PRIMARY, ACCENT, hover_t * 0.45);
+        let mut track_color = lerp_color(off_bg, on_bg, anim_t);
+        let mut thumb_color = TEXT_PRIMARY;
+        if !enabled {
+            track_color = lerp_color(track_color, BG_CARD, 0.55);
+            thumb_color = lerp_color(TEXT_MUTED, BG_ELEVATED, 0.35);
+        }
+
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, track_color);
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect.expand(2.0),
+                radius + 2.0,
+                Stroke::new(2.0_f32, PRIMARY),
+            );
+        }
+        let thumb_radius = (rect.height() - 6.0) / 2.0;
+        let min_x = rect.left() + radius;
+        let max_x = rect.right() - radius;
+        let thumb_x = min_x + (max_x - min_x) * anim_t;
+        painter.circle_filled(pos2(thumb_x, rect.center().y), thumb_radius, thumb_color);
+    }
+
+    response
+}
+
 pub fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::none()
         .fill(BG_CARD)
-        .stroke(Stroke::new(LINE, BORDER_SUBTLE))
         .rounding(RADIUS)
         .inner_margin(XL)
         .show(ui, |ui| {

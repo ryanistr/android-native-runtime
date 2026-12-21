@@ -1,8 +1,5 @@
 use crate::state::LauncherState;
-use crate::theme::{
-    self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
-    WARNING_SOFT,
-};
+use crate::theme::{self, TEXT_MUTED, TEXT_PRIMARY};
 use eframe::egui;
 use root_manager::policy_store::RootDecision;
 
@@ -88,25 +85,22 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                         .size(theme::SMALL)
                         .color(TEXT_MUTED),
                 );
-                match pol.decision {
-                    RootDecision::Allow => theme::status_badge(ui, "ALLOW", SUCCESS, SUCCESS_SOFT),
-                    RootDecision::Deny => theme::status_badge(ui, "DENY", DANGER, DANGER_SOFT),
-                    RootDecision::Prompt => {
-                        theme::status_badge(ui, "PROMPT", WARNING, WARNING_SOFT)
-                    }
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::secondary_button(ui, "Prompt").clicked() {
-                        let _ =
-                            state.set_root_policy(&pol.package_name, pol.uid, RootDecision::Prompt);
-                    }
-                    if theme::secondary_button(ui, "Deny").clicked() {
-                        let _ =
-                            state.set_root_policy(&pol.package_name, pol.uid, RootDecision::Deny);
-                    }
-                    if theme::secondary_button(ui, "Allow").clicked() {
-                        let _ =
-                            state.set_root_policy(&pol.package_name, pol.uid, RootDecision::Allow);
+                    for (decision, label) in [
+                        (RootDecision::Prompt, "Prompt"),
+                        (RootDecision::Deny, "Deny"),
+                        (RootDecision::Allow, "Allow"),
+                    ] {
+                        let resp = if pol.decision == decision {
+                            theme::primary_button(ui, label)
+                        } else {
+                            theme::secondary_button(ui, label)
+                        };
+                        if resp.clicked() {
+                            if let Err(e) = state.set_root_policy(&pol.package_name, pol.uid, decision) {
+                                state.set_status(true, e.to_string());
+                            }
+                        }
                     }
                 });
             });

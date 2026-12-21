@@ -24,7 +24,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     state.module_zip_input = picked;
                 } else {
                     state.set_status(
-                        false,
+                        true,
                         "No desktop file picker (zenity/kdialog) available; enter ZIP path directly.",
                     );
                 }

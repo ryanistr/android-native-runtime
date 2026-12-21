@@ -1,5 +1,5 @@
 use crate::state::LauncherState;
-use crate::theme::{self, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING, WARNING_SOFT};
+use crate::theme::{self, TEXT_MUTED, TEXT_PRIMARY};
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
@@ -9,15 +9,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     theme::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("Safe Mode Status:")
+                egui::RichText::new("Safe Mode")
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            if state.root_cfg.safe_mode {
-                theme::status_badge(ui, "SAFE MODE ACTIVE", WARNING, WARNING_SOFT);
-            } else {
-                theme::status_badge(ui, "NORMAL", SUCCESS, SUCCESS_SOFT);
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if state.root_cfg.safe_mode {
                     if theme::primary_button(ui, "Clear Safe Mode").clicked() {
@@ -99,17 +94,28 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
+                    let mut meta = vec![
+                        format!("created: {}", s.created_at),
+                        format!("root: {}", if s.manifest.root_enabled { "on" } else { "off" }),
+                    ];
+                    if s.manifest.active_modules.is_empty() {
+                        meta.push("modules: none".to_string());
+                    } else {
+                        meta.push(format!("modules: {}", s.manifest.active_modules.join(", ")));
+                    }
+                    if let Some(notes) = s
+                        .manifest
+                        .notes
+                        .as_deref()
+                        .filter(|n| !n.trim().is_empty())
+                    {
+                        meta.push(format!("notes: {notes}"));
+                    }
                     ui.label(
-                        egui::RichText::new(format!(
-                            "created: {} · root={} · modules={:?} · notes={}",
-                            s.created_at,
-                            s.manifest.root_enabled,
-                            s.manifest.active_modules,
-                            s.manifest.notes.as_deref().unwrap_or("-")
-                        ))
-                        .monospace()
-                        .size(theme::META)
-                        .color(TEXT_MUTED),
+                        egui::RichText::new(meta.join(" · "))
+                            .monospace()
+                            .size(theme::META)
+                            .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

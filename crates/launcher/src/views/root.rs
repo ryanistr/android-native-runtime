@@ -1,56 +1,50 @@
 use crate::state::LauncherState;
-use crate::theme::{
-    self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY, WARNING,
-    WARNING_SOFT,
-};
+use crate::theme::{self, TEXT_MUTED, TEXT_PRIMARY};
 use eframe::egui;
 use root_manager::policy_store::RootDecision;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Root access","Manage local policies. Android root status is unavailable until a local runtime is connected.");
+    theme::heading(
+        ui,
+        "Root access",
+        "Local policy configuration. Android root status requires a connected runtime.",
+    );
 
     let is_default_profile = state.active_profile_id() == "default";
 
     theme::card(ui, |ui| {
+        ui.label(
+            egui::RichText::new(format!("Profile: {}", state.active_profile_id()))
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(theme::SM);
+
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Profile: {}", state.active_profile_id()))
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            if state.root_enabled {
-                theme::status_badge(ui, "Policy enabled", WARNING, WARNING_SOFT);
-            } else {
-                theme::status_badge(ui, "Policy off", SUCCESS, SUCCESS_SOFT);
-            }
-        });
-        ui.add_space(theme::XS);
-
-        if is_default_profile {
-            ui.label(
-                egui::RichText::new("The default profile stays unrooted. Use a development profile to change this policy.")
-                    .color(TEXT_MUTED),
-            );
-        }
-
-        ui.add_enabled_ui(!is_default_profile, |ui| {
             let mut desired = state.root_enabled;
-            if ui
-                .checkbox(
-                    &mut desired,
-                    "Allow requests in the host policy service",
-                )
-                .changed()
-            {
+            let resp = theme::smooth_toggle(ui, &mut desired, !is_default_profile);
+            if resp.changed() && !is_default_profile {
                 if let Err(e) = state.set_root_enabled(desired) {
                     state.set_status(true, e.to_string());
                 }
             }
+            let label = if is_default_profile {
+                "Default profile stays unrooted"
+            } else {
+                "Allow host root policy"
+            };
+            ui.label(
+                egui::RichText::new(label).color(if is_default_profile {
+                    TEXT_MUTED
+                } else {
+                    TEXT_PRIMARY
+                }),
+            );
         });
 
-        ui.add_space(theme::SM);
+        ui.add_space(theme::MD);
         ui.separator();
-        ui.add_space(theme::XS);
+        ui.add_space(theme::MD);
 
         ui.horizontal(|ui| {
             ui.label(
@@ -58,17 +52,30 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            if state.rootsvc_reachable {
-                theme::status_badge(ui, "ONLINE", SUCCESS, SUCCESS_SOFT);
+            let status_text = if state.rootsvc_reachable {
+                "Reachable"
             } else {
-                theme::status_badge(ui, "Offline", DANGER, DANGER_SOFT);
-            }
+                "Unreachable"
+            };
+            let status_color = if state.rootsvc_reachable {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            };
+            ui.label(egui::RichText::new(status_text).color(status_color));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::secondary_button(ui, "Refresh").clicked() {
+                    if let Err(e) = state.refresh_all() {
+                        state.set_status(true, e.to_string());
+                    }
+                }
+            });
         });
 
-        ui.add_space(theme::SM);
+        ui.add_space(theme::MD);
         let mut default_action = state.root_cfg.default_prompt_action;
         ui.horizontal(|ui| {
-            ui.label("Default Prompt Action:");
+            ui.label("Default prompt action");
             egui::ComboBox::from_id_salt("default_prompt_combo")
                 .selected_text(default_action.to_string())
                 .show_ui(ui, |ui| {
@@ -82,6 +89,5 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 }
             }
         });
-
     });
 }

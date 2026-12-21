@@ -1,9 +1,13 @@
 use crate::state::LauncherState;
-use crate::theme::{self, TEXT_MUTED};
+use crate::theme;
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Performance","Save preferences for CPU, memory and graphics. These preferences are not applied to Android yet.");
+    theme::heading(
+        ui,
+        "Performance",
+        "Preferences are saved locally and not applied to Android yet.",
+    );
 
     theme::card(ui, |ui| {
         ui.spacing_mut().slider_width =
@@ -13,11 +17,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             .spacing([theme::XXL, theme::LG])
             .show(ui, |ui| {
                 ui.label("CPU Cores");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.cpu_cores, 1..=32));
+                ui.add(egui::Slider::new(&mut state.hw_cfg.cpu_cores, 1..=64));
                 ui.end_row();
 
                 ui.label("Memory (MB)");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.memory_mb, 1024..=65536).step_by(512.0));
+                ui.add(egui::Slider::new(&mut state.hw_cfg.memory_mb, 512..=131072).step_by(512.0));
                 ui.end_row();
 
                 ui.label("Display Resolution");
@@ -83,18 +87,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             });
 
         ui.add_space(theme::LG);
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Save Configuration").clicked() {
-                if let Err(e) = state.save_hardware_config() {
-                    state.set_status(true, e.to_string());
-                }
+        if theme::primary_button(ui, "Save Configuration").clicked() {
+            if let Err(e) = state.save_hardware_config() {
+                state.set_status(true, e.to_string());
             }
-            ui.label(
-                egui::RichText::new(format!("Persists to {}", state.hw_cfg_path.display()))
-                    .monospace()
-                    .size(theme::META)
-                    .color(TEXT_MUTED),
-            );
-        });
+        }
     });
 }

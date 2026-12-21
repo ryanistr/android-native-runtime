@@ -3,6 +3,16 @@ use crate::theme::{
     self, DANGER,  SUCCESS,  TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use eframe::egui;
+use graphics_bridge::GraphicsApi;
+
+fn graphics_api_label(api: GraphicsApi) -> &'static str {
+    match api {
+        GraphicsApi::Vulkan => "Vulkan",
+        GraphicsApi::OpenGlEs3 => "OpenGL ES 3",
+        GraphicsApi::VulkanViaZink => "Vulkan (Zink)",
+        GraphicsApi::SoftwareMesa => "Software (Mesa)",
+    }
+}
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     theme::heading(ui,"Diagnostics","Inspect the host, review policy decisions and check for pending changes.");
@@ -33,7 +43,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             );
             ui.add_space(theme::XS);
             let g = &state.gpu_diag;
-            ui.label(format!("Recommended API: {:?}", g.recommended_api));
+            ui.label(format!(
+                "Recommended API: {}",
+                graphics_api_label(g.recommended_api)
+            ));
             ui.label(format!(
                 "Vulkan: {} · GL: {} · EGL: {} · GLESv2: {}",
                 g.libvulkan_present, g.libgl_present, g.libegl_present, g.libglesv2_present
@@ -70,7 +83,9 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::secondary_button(ui, "Refresh").clicked() {
-                    let _ = state.refresh_all();
+                    if let Err(e) = state.refresh_all() {
+                        state.set_status(true, e.to_string());
+                    }
                 }
                 ui.add(
                     theme::input(&mut state.audit_search)
