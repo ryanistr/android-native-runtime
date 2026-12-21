@@ -4,7 +4,10 @@ pub mod frame_pacer;
 pub mod gralloc;
 
 pub use backend::{DisplayServer, GpuSelection, GraphicsApi, GraphicsBackendError, GraphicsConfig};
-pub use diagnostics::{probe_gpu_diagnostics, GpuDiagnosticsReport};
+pub use diagnostics::{
+    probe_display_sockets, probe_display_sockets_at, probe_gpu_diagnostics, DisplaySocketProbe,
+    GpuDiagnosticsReport,
+};
 pub use frame_pacer::{FrameMetrics, FramePacer, FrameSampleCollector};
 pub use gralloc::{DmaBufDescriptor, GrallocBufferSpec, GrallocError, GrallocUsage, PixelFormat};
 
@@ -47,9 +50,17 @@ mod tests {
 
     #[test]
     fn gpu_diagnostics_probes_host_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+
         let report = probe_gpu_diagnostics();
-        // On this Linux host, Mesa GL/Vulkan libs and Xvfb are installed; /dev/dri may be absent.
-        assert!(report.xvfb_available);
+        let expected_xvfb = std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.join("Xvfb")
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        });
+        assert_eq!(report.xvfb_available, expected_xvfb);
         assert!(report.libvulkan_present);
         assert!(report.libgl_present);
         assert!(report.libegl_present);

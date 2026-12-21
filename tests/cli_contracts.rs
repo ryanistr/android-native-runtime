@@ -102,6 +102,40 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(android["scope"], "local_android");
     assert_eq!(st_val["root_enabled"], true);
 
+    // Read-only runtime plan audits hardened BootPlan without touching host mounts
+    let (code, plan_val, _) = h.run_anr_json(&["runtime", "plan"]);
+    assert_eq!(code, 0);
+    assert_eq!(plan_val["dry_run"], true);
+    assert_eq!(plan_val["dry_run_validated"], true);
+    assert_eq!(plan_val["namespace_flags"]["clone_newnet"], true);
+    let ns_arr = plan_val["namespace_flags"]["flags"].as_array().unwrap();
+    assert!(ns_arr.iter().any(|f| f == "CLONE_NEWNET"));
+    let cmds = plan_val["boot_plan"]["mount_commands"].as_array().unwrap();
+    assert!(cmds.iter().any(|c| {
+        let s = c.as_str().unwrap_or("");
+        s.starts_with("mount -t overlay overlay -o lowerdir=")
+            && s.contains("upperdir=")
+            && s.contains("workdir=")
+            && s.ends_with("rootfs/system")
+    }));
+    assert!(cmds.iter().any(|c| {
+        let s = c.as_str().unwrap_or("");
+        s.starts_with("mount -t sysfs sysfs -o ro,nosuid,noexec,nodev ")
+            && s.ends_with("rootfs/sys")
+    }));
+    assert!(cmds.iter().any(|c| {
+        let s = c.as_str().unwrap_or("");
+        s.starts_with("mount --bind /dev/binderfs/binder ") && s.ends_with("rootfs/dev/binder")
+    }));
+    let probes = plan_val["boot_plan"]["readiness_probe"]["processes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(probes.len(), 4);
+    assert!(probes.iter().any(|p| p["name"] == "servicemanager"));
+    assert!(probes.iter().any(|p| p["name"] == "zygote64"));
+    assert!(probes.iter().any(|p| p["name"] == "system_server"));
+    assert!(probes.iter().any(|p| p["name"] == "surfaceflinger"));
+
     // Root exec denied before policy allow -> ExitCode::PolicyViolation = 3
     let (code, _, _) = h.run_anr_json(&[
         "root",

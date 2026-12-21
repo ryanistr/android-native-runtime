@@ -509,6 +509,99 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
                 &format!("Verified image pair {id} (inactive)"),
             );
         }
+        ("plan", 1) => {
+            let caps = runtime_core::sandbox::probe_host_capabilities();
+            let blockers = caps.container_blockers();
+            let active = if root.exists() {
+                images::read_active(&root)?
+            } else {
+                None
+            };
+            let profile_id = ctx.active_profile_id();
+            let profile_dir = ctx.layout.profile_dir(profile_id)?;
+            let (image_dir, active_image) = match active {
+                Some(ptr) => (root.join(&ptr.id), Some(ptr.id)),
+                None => (root.join("unassigned"), None),
+            };
+            let container_layout = runtime_core::container::ContainerLayout::new(
+                ctx.layout.root_dir().to_path_buf(),
+                image_dir.join("system.img"),
+                image_dir.join("vendor.img"),
+                profile_dir.join("upper"),
+                profile_dir.join("work"),
+                profile_dir.join("data"),
+                ctx.layout.runtime_dir(),
+            );
+            let spec = runtime_core::container::ContainerSpec::new(profile_id, container_layout);
+            let map_container_err = |err: runtime_core::container::ContainerError| {
+                match err.exit_code() {
+                    runtime_core::exit_codes::ExitCode::ValidationError => {
+                        CliError::Validation(err.to_string())
+                    }
+                    _ => CliError::BootFailure(err.to_string()),
+                }
+            };
+            let mount_entries = spec.build_mount_plan().map_err(map_container_err)?;
+            let boot_plan = spec.build_boot_plan().map_err(map_container_err)?;
+            let validated_commands = runtime_core::container_exec::execute_mount_plan(
+                &boot_plan,
+                runtime_core::container_exec::ExecutionMode::DryRun,
+            )
+            .map_err(map_container_err)?;
+
+            let ns_raw = runtime_core::container_exec::CONTAINER_NAMESPACE_FLAGS;
+            let mut ns_flags = Vec::new();
+            if (ns_raw & libc::CLONE_NEWNS) != 0 {
+                ns_flags.push("CLONE_NEWNS");
+            }
+            if (ns_raw & libc::CLONE_NEWPID) != 0 {
+                ns_flags.push("CLONE_NEWPID");
+            }
+            if (ns_raw & libc::CLONE_NEWIPC) != 0 {
+                ns_flags.push("CLONE_NEWIPC");
+            }
+            if (ns_raw & libc::CLONE_NEWUTS) != 0 {
+                ns_flags.push("CLONE_NEWUTS");
+            }
+            if (ns_raw & libc::CLONE_NEWNET) != 0 {
+                ns_flags.push("CLONE_NEWNET");
+            }
+
+            let mut human = format!(
+                "BootPlan (dry-run, read-only) profile={profile_id} image_staged={}\nnamespaces: {}\nmounts:\n",
+                active_image.is_some(),
+                ns_flags.join(" | "),
+            );
+            for cmd in &validated_commands {
+                human.push_str(&format!("  {cmd}\n"));
+            }
+            human.push_str("readiness_probes (F-60):");
+            for probe in &boot_plan.readiness_probe.processes {
+                human.push_str(&format!(" {} ({})", probe.name, probe.path.display()));
+            }
+
+            print_output(
+                json_mode,
+                &json!({
+                    "scope": "local_android_boot_plan",
+                    "dry_run": true,
+                    "dry_run_validated": true,
+                    "profile_id": profile_id,
+                    "active_image": active_image,
+                    "image_staged": active_image.is_some(),
+                    "namespace_flags": {
+                        "raw": ns_raw,
+                        "flags": ns_flags,
+                        "clone_newnet": (ns_raw & libc::CLONE_NEWNET) != 0,
+                    },
+                    "mounts": mount_entries,
+                    "boot_plan": boot_plan,
+                    "host_capabilities": caps,
+                    "blockers": blockers,
+                }),
+                &human,
+            );
+        }
         ("start", 1) => {
             let caps = runtime_core::sandbox::probe_host_capabilities();
             let blockers = caps.container_blockers();
@@ -578,7 +671,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
             );
         }
         _ => return Err(CliError::Validation(
-            "expected runtime status | start | stop | config | stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256"
+            "expected runtime status | plan | start | stop | config | stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256"
                 .into(),
         )),
     }
