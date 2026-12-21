@@ -184,6 +184,9 @@ pub struct AndroidBootProps {
     pub hwui_use_vulkan: bool,
     pub stagefright_ccodec: u32,
     pub sf_lcd_density: u32,
+    pub use_memfd: bool,
+    pub sf_default_composition_pixel_format: u32,
+    pub berberis_mode: String,
 }
 
 impl AndroidBootProps {
@@ -197,6 +200,9 @@ impl AndroidBootProps {
             hwui_use_vulkan: false,
             stagefright_ccodec: 0,
             sf_lcd_density: 320,
+            use_memfd: true,
+            sf_default_composition_pixel_format: 5,
+            berberis_mode: "heavy-optimize".to_string(),
         }
     }
 
@@ -209,14 +215,20 @@ impl AndroidBootProps {
              ro.opengles.version={}\n\
              ro.hwui.use_vulkan={}\n\
              debug.stagefright.ccodec={}\n\
-             ro.sf.lcd_density={}\n",
+             ro.sf.lcd_density={}\n\
+             sys.use_memfd={}\n\
+             ro.surface_flinger.default_composition_pixel_format={}\n\
+             berberis.mode={}\n",
             self.gralloc,
             self.egl,
             self.vulkan,
             self.opengles_version,
             self.hwui_use_vulkan,
             self.stagefright_ccodec,
-            self.sf_lcd_density
+            self.sf_lcd_density,
+            self.use_memfd,
+            self.sf_default_composition_pixel_format,
+            self.berberis_mode
         )
     }
 }
@@ -1011,6 +1023,9 @@ ro.opengles.version=196610
 ro.hwui.use_vulkan=false
 debug.stagefright.ccodec=0
 ro.sf.lcd_density=320
+sys.use_memfd=true
+ro.surface_flinger.default_composition_pixel_format=5
+berberis.mode=heavy-optimize
 ";
         assert_eq!(rendered, expected);
     }
