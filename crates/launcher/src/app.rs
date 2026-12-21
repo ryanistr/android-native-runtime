@@ -125,7 +125,17 @@ impl LauncherApp {
                     .show(ui, |ui| {
                         let mut active_pill: Option<(f32, f32)> = None;
                         for tab in NavTab::ALL {
-                            let selected = self.state.active_tab == tab;
+                            if tab == NavTab::Modules {
+                                continue;
+                            }
+                            let selected = self.state.active_tab == tab
+                                || (tab == NavTab::Root
+                                    && self.state.active_tab == NavTab::Modules);
+                            let label = if tab == NavTab::Root {
+                                "Root & Modules"
+                            } else {
+                                tab.label()
+                            };
                             let (r, response) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), TARGET),
                                 Sense::click(),
@@ -135,7 +145,7 @@ impl LauncherApp {
                                     WidgetType::SelectableLabel,
                                     true,
                                     selected,
-                                    tab.label(),
+                                    label,
                                 )
                             });
                             let p = ui.painter();
@@ -166,7 +176,7 @@ impl LauncherApp {
                             p.text(
                                 r.left_center() + vec2(TARGET, 0.),
                                 Align2::LEFT_CENTER,
-                                tab.label(),
+                                label,
                                 if selected {
                                     medium(SMALL)
                                 } else {
@@ -271,8 +281,7 @@ impl LauncherApp {
         match tab {
             NavTab::Apps => views::apps::render(ui, &mut self.state),
             NavTab::Runtime => views::runtime::render(ui, &mut self.state),
-            NavTab::Root => views::root::render(ui, &mut self.state),
-            NavTab::Modules => views::modules::render(ui, &mut self.state),
+            NavTab::Root | NavTab::Modules => views::root::render(ui, &mut self.state),
             NavTab::Installer => views::installer::render(ui, &mut self.state),
             NavTab::Permissions => views::permissions::render(ui, &mut self.state),
             NavTab::Profiles => views::profiles::render(ui, &mut self.state),

@@ -280,6 +280,9 @@ pub struct LauncherState {
 
     pub delete_candidate: Option<String>,
     pub new_profile_name: String,
+    pub editing_profile_id: Option<String>,
+    pub edit_profile_name: String,
+    pub edit_profile_root: bool,
 
     pub audit_search: String,
     pub snapshot_notes_input: String,
@@ -365,6 +368,9 @@ impl LauncherState {
             perm_uid_input: "10000".to_string(),
             perm_decision_input: RootDecision::Prompt,
             new_profile_name: String::new(),
+            editing_profile_id: None,
+            edit_profile_name: String::new(),
+            edit_profile_root: false,
             delete_candidate: None,
             audit_search: String::new(),
             snapshot_notes_input: String::new(),
@@ -876,10 +882,99 @@ impl LauncherState {
         Ok(rec)
     }
 
+    pub fn validate_profile_name(
+        &self,
+        name: &str,
+        exclude_id: Option<&str>,
+    ) -> Result<String, LauncherError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 40
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(LauncherError::Validation(
+                "Enter a profile name of up to 40 characters.".into(),
+            ));
+        }
+        if self.profiles.iter().any(|p| {
+            Some(p.id.as_str()) != exclude_id
+                && (p.name.eq_ignore_ascii_case(trimmed) || p.id.eq_ignore_ascii_case(trimmed))
+        }) {
+            return Err(LauncherError::Validation(
+                "Choose a different profile name.".into(),
+            ));
+        }
+        Ok(trimmed.to_owned())
+    }
+
+    pub fn update_profile(
+        &mut self,
+        profile_id: &str,
+        new_name: &str,
+        root_enabled: bool,
+    ) -> Result<(), LauncherError> {
+        let Some(existing) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            let err = LauncherError::Validation(format!("profile '{profile_id}' not found"));
+            self.set_status(true, err.to_string());
+            return Err(err);
+        };
+        let validated_name = match self.validate_profile_name(new_name, Some(profile_id)) {
+            Ok(name) => name,
+            Err(err) => {
+                self.set_status(true, err.to_string());
+                return Err(err);
+            }
+        };
+        if profile_id == "default" && root_enabled {
+            let err = LauncherError::Validation(
+                "Root cannot be enabled on the 'default' unrooted profile".into(),
+            );
+            self.set_status(true, err.to_string());
+            return Err(err);
+        }
+        let updated = match self
+            .db
+            .update_profile(profile_id, &validated_name, root_enabled)
+        {
+            Ok(n) => n,
+            Err(err) => {
+                let le = LauncherError::from(err);
+                self.set_status(true, le.to_string());
+                return Err(le);
+            }
+        };
+        if updated == 0 {
+            let err = LauncherError::Validation(format!("profile '{profile_id}' not found"));
+            self.set_status(true, err.to_string());
+            return Err(err);
+        }
+        let root_changed = existing.root_enabled != root_enabled;
+        if root_changed && self.active_profile_id() == profile_id {
+            self.root_cfg.pending_restart = true;
+            if let Err(err) = self.root_cfg.save(&self.root_cfg_path) {
+                let le = LauncherError::from(err);
+                self.set_status(true, le.to_string());
+                return Err(le);
+            }
+        }
+        self.refresh_all()?;
+        let msg = if root_changed {
+            format!("Updated '{validated_name}' (restart required)")
+        } else {
+            format!("Updated '{validated_name}'")
+        };
+        self.set_status(false, msg);
+        Ok(())
+    }
+
     pub fn delete_profile(&mut self, id: &str) -> Result<(), LauncherError> {
         {
             let mut pm = ProfileManager::new(&mut self.db, &self.layout);
             pm.delete_profile(id)?;
+        }
+        if self.editing_profile_id.as_deref() == Some(id) {
+            self.editing_profile_id = None;
+            self.edit_profile_name.clear();
         }
         self.refresh_all()?;
         self.set_status(false, format!("Deleted profile '{id}'"));

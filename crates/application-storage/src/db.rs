@@ -124,4 +124,17 @@ impl StateDb {
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }
+
+    pub fn update_profile(
+        &self,
+        id: &str,
+        name: &str,
+        root_enabled: bool,
+    ) -> Result<usize, DbError> {
+        let updated = self.conn.execute(
+            "UPDATE profiles SET name = ?1, root_enabled = ?2 WHERE id = ?3",
+            rusqlite::params![name, if root_enabled { 1i64 } else { 0i64 }, id],
+        )?;
+        Ok(updated)
+    }
 }

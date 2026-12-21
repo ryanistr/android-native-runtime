@@ -52,21 +52,7 @@ fn clone_profile(
 }
 
 fn create(state: &mut LauncherState) -> Result<(), LauncherError> {
-    let name = state.new_profile_name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
-        return Err(LauncherError::Validation(
-            "Enter a profile name of up to 40 characters.".into(),
-        ));
-    }
-    if state
-        .profiles
-        .iter()
-        .any(|p| p.name.to_lowercase() == name.to_lowercase() || p.id.eq_ignore_ascii_case(&name))
-    {
-        return Err(LauncherError::Validation(
-            "Choose a different profile name.".into(),
-        ));
-    }
+    let name = state.validate_profile_name(&state.new_profile_name, None)?;
     let id = generate_profile_id(state)?;
     state.create_profile(&id, &name, ProfileKind::Custom, false)?;
     state.switch_profile(&id)?;
@@ -96,43 +82,95 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     let mut profiles = state.profiles.clone();
     profiles.sort_by_key(|p| (!p.active, p.root_enabled));
     for p in profiles {
+        let is_editing = state.editing_profile_id.as_deref() == Some(p.id.as_str());
         theme::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2((ui.available_width() - 280.).max(80.), BUTTON),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        let name_color = if p.active { ACCENT } else { TEXT_PRIMARY };
-                        ui.add(
-                            Label::new(
-                                RichText::new(&p.name)
-                                    .font(medium(HEADLINE))
-                                    .color(name_color),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&p.name);
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if p.id != "default"
-                        && p.id != "rooted"
-                        && theme::danger_button(ui, "Delete").clicked()
-                    {
-                        state.delete_candidate = Some(p.id.clone());
-                    }
-                    if theme::secondary_button(ui, "Clone").clicked() {
-                        if let Err(e) = clone_profile(state, &p.id, &p.name) {
-                            state.set_status(true, e.to_string());
+            if is_editing {
+                let is_default = p.id == "default";
+                ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 280.).max(110.);
+                    let input = ui.add(
+                        theme::input(&mut state.edit_profile_name)
+                            .desired_width(input_w)
+                            .hint_text("Profile name")
+                            .char_limit(40),
+                    );
+                    let enter_pressed =
+                        input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.label(RichText::new("Root").font(medium(LABEL)).color(if is_default {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_PRIMARY
+                    }));
+                    theme::smooth_toggle(ui, &mut state.edit_profile_root, !is_default);
+                    let mut should_save = enter_pressed;
+                    let mut should_cancel = false;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::secondary_button(ui, "Cancel").clicked() {
+                            should_cancel = true;
                         }
-                    }
-                    if !p.active && theme::secondary_button(ui, "Switch").clicked() {
-                        if let Err(e) = state.switch_profile(&p.id) {
-                            state.set_status(true, e.to_string());
+                        if theme::primary_button(ui, "Save").clicked() {
+                            should_save = true;
+                        }
+                    });
+                    if should_cancel {
+                        state.editing_profile_id = None;
+                        state.edit_profile_name.clear();
+                    } else if should_save {
+                        let new_name = state.edit_profile_name.clone();
+                        let new_root = if is_default {
+                            false
+                        } else {
+                            state.edit_profile_root
+                        };
+                        if state.update_profile(&p.id, &new_name, new_root).is_ok() {
+                            state.editing_profile_id = None;
+                            state.edit_profile_name.clear();
                         }
                     }
                 });
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2((ui.available_width() - 360.).max(80.), BUTTON),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let name_color = if p.active { ACCENT } else { TEXT_PRIMARY };
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&p.name)
+                                        .font(medium(HEADLINE))
+                                        .color(name_color),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&p.name);
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if p.id != "default"
+                            && p.id != "rooted"
+                            && theme::danger_button(ui, "Delete").clicked()
+                        {
+                            state.delete_candidate = Some(p.id.clone());
+                        }
+                        if theme::secondary_button(ui, "Clone").clicked() {
+                            if let Err(e) = clone_profile(state, &p.id, &p.name) {
+                                state.set_status(true, e.to_string());
+                            }
+                        }
+                        if theme::secondary_button(ui, "Edit").clicked() {
+                            state.editing_profile_id = Some(p.id.clone());
+                            state.edit_profile_name = p.name.clone();
+                            state.edit_profile_root = p.root_enabled;
+                        }
+                        if !p.active && theme::secondary_button(ui, "Switch").clicked() {
+                            if let Err(e) = state.switch_profile(&p.id) {
+                                state.set_status(true, e.to_string());
+                            }
+                        }
+                    });
+                });
+            }
         });
         ui.add_space(SM);
     }
@@ -220,5 +258,45 @@ mod tests {
         assert!(second_clone.name.ends_with(" copy 2"));
         assert!(second_clone.name.chars().count() <= 40);
         assert_ne!(first_clone.id, second_clone.id);
+    }
+
+    #[test]
+    fn update_profile_persists_validates_and_protects_default_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = application_storage::layout::StorageLayout::new(dir.path());
+        let mut state = LauncherState::open_with_layout(layout.clone()).unwrap();
+
+        // Cannot enable root on default
+        assert!(state.update_profile("default", "Default (Unrooted)", true).is_err());
+        assert!(matches!(state.status_banner, Some((true, _))));
+
+        // Create a custom profile to edit
+        state.new_profile_name = "Gaming".into();
+        create(&mut state).unwrap();
+        let custom_id = state.active_profile_id().to_owned();
+
+        // Validation rejects empty, control chars, duplicate names, and >40 chars
+        for bad in ["   ", "bad\nname", "Default (Unrooted)", "rooted"] {
+            assert!(state.update_profile(&custom_id, bad, false).is_err());
+            assert!(matches!(state.status_banner, Some((true, _))));
+        }
+        assert!(state.update_profile(&custom_id, &"X".repeat(41), false).is_err());
+
+        // Rename + enable root persists
+        state.update_profile(&custom_id, "Gaming Rooted", true).unwrap();
+        assert!(matches!(state.status_banner, Some((false, _))));
+
+        // Keeping own name while toggling root off succeeds
+        state.update_profile(&custom_id, "Gaming Rooted", false).unwrap();
+
+        // Reopen DB to verify persistence
+        let reopened = LauncherState::open_with_layout(layout).unwrap();
+        let custom = reopened
+            .profiles
+            .iter()
+            .find(|p| p.id == custom_id)
+            .unwrap();
+        assert_eq!(custom.name, "Gaming Rooted");
+        assert!(!custom.root_enabled);
     }
 }

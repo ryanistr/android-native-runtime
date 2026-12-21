@@ -6,20 +6,13 @@ use root_manager::policy_store::RootDecision;
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     theme::heading(
         ui,
-        "Root access",
-        "Local policy configuration. Android root status requires a connected runtime.",
+        "Root & Modules",
+        "Active profile root policy and modules.",
     );
 
     let is_default_profile = state.active_profile_id() == "default";
 
     theme::card(ui, |ui| {
-        ui.label(
-            egui::RichText::new(format!("Profile: {}", state.active_profile_id()))
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        ui.add_space(theme::SM);
-
         ui.horizontal(|ui| {
             let mut desired = state.root_enabled;
             let resp = theme::smooth_toggle(ui, &mut desired, !is_default_profile);
@@ -28,41 +21,27 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     state.set_status(true, e.to_string());
                 }
             }
-            let label = if is_default_profile {
-                "Default profile stays unrooted"
-            } else {
-                "Allow host root policy"
-            };
             ui.label(
-                egui::RichText::new(label).color(if is_default_profile {
-                    TEXT_MUTED
-                } else {
-                    TEXT_PRIMARY
-                }),
-            );
-        });
-
-        ui.add_space(theme::MD);
-        ui.separator();
-        ui.add_space(theme::MD);
-
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Policy service")
+                egui::RichText::new("Root")
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(if is_default_profile {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_PRIMARY
+                    }),
             );
-            let status_text = if state.rootsvc_reachable {
-                "Reachable"
-            } else {
-                "Unreachable"
-            };
-            let status_color = if state.rootsvc_reachable {
-                TEXT_PRIMARY
-            } else {
-                TEXT_MUTED
-            };
-            ui.label(egui::RichText::new(status_text).color(status_color));
+            ui.label(
+                egui::RichText::new(state.active_profile_id())
+                    .size(theme::SMALL)
+                    .color(TEXT_MUTED),
+            );
+            if is_default_profile {
+                ui.label(
+                    egui::RichText::new("· default stays unrooted")
+                        .size(theme::SMALL)
+                        .color(TEXT_MUTED),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::secondary_button(ui, "Refresh").clicked() {
                     if let Err(e) = state.refresh_all() {
@@ -72,9 +51,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             });
         });
 
-        ui.add_space(theme::MD);
-        let mut default_action = state.root_cfg.default_prompt_action;
+        ui.add_space(theme::SM);
+
         ui.horizontal(|ui| {
+            let mut default_action = state.root_cfg.default_prompt_action;
             ui.label("Default prompt action");
             egui::ComboBox::from_id_salt("default_prompt_combo")
                 .selected_text(default_action.to_string())
@@ -88,6 +68,26 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     state.set_status(true, e.to_string());
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let status_text = if state.rootsvc_reachable {
+                    "Policy service reachable"
+                } else {
+                    "Policy service unreachable"
+                };
+                ui.label(
+                    egui::RichText::new(status_text)
+                        .size(theme::SMALL)
+                        .color(if state.rootsvc_reachable {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_MUTED
+                        }),
+                );
+            });
         });
     });
+
+    ui.add_space(theme::LG);
+
+    crate::views::modules::render_modules_section(ui, state);
 }

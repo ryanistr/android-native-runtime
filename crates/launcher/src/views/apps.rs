@@ -157,6 +157,50 @@ fn waves(ui: &Ui, r: Rect) {
     }
 }
 
+fn transition_progress<T: Copy + Eq + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    key: T,
+    duration: f64,
+) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(id, || (key, now - duration));
+        if entry.0 != key {
+            *entry = (key, now);
+        }
+        entry.1
+    });
+    let elapsed = (now - start).max(0.0);
+    let t = (elapsed / duration) as f32;
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    theme::ease_out_cubic(t)
+}
+
+fn stage_transition(ctx: &egui::Context, stage: usize) -> (f32, f32) {
+    const DURATION: f64 = 0.16;
+    let now = ctx.input(|i| i.time);
+    let (dir, start) = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(
+            egui::Id::new("apps_stage_transition"),
+            || (stage, 1.0_f32, now - DURATION),
+        );
+        if entry.0 != stage {
+            let dir = if stage > entry.0 { 1.0_f32 } else { -1.0_f32 };
+            *entry = (stage, dir, now);
+        }
+        (entry.1, entry.2)
+    });
+    let elapsed = (now - start).max(0.0);
+    let t = (elapsed / DURATION) as f32;
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    (theme::ease_out_cubic(t), dir)
+}
+
 fn tile(
     ui: &mut Ui,
     label: &str,
@@ -166,30 +210,23 @@ fn tile(
 ) -> Response {
     let size = if selected { 82. } else { 58. };
     let (r, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let sel_t = ui.ctx().animate_bool(response.id.with("sel"), selected);
+    let hover_t = ui
+        .ctx()
+        .animate_bool(response.id.with("hov"), response.hovered());
+    if (sel_t > 0.0 && sel_t < 1.0) || (hover_t > 0.0 && hover_t < 1.0) {
+        ui.ctx().request_repaint();
+    }
+    let fill = theme::lerp_color(
+        theme::lerp_color(BG_CARD, BG_ELEVATED, hover_t),
+        PRIMARY,
+        sel_t,
+    );
+    let stroke_t = sel_t.max(if response.has_focus() { 1.0 } else { 0.0 });
+    let stroke_color = theme::lerp_color(BORDER_SUBTLE, ACCENT, stroke_t);
     let p = ui.painter();
-    p.rect_filled(
-        r,
-        14.,
-        if selected {
-            PRIMARY
-        } else if response.hovered() {
-            BG_ELEVATED
-        } else {
-            BG_CARD
-        },
-    );
-    p.rect_stroke(
-        r,
-        14.,
-        Stroke::new(
-            LINE,
-            if selected || response.has_focus() {
-                ACCENT
-            } else {
-                BORDER_SUBTLE
-            },
-        ),
-    );
+    p.rect_filled(r, 14., fill);
+    p.rect_stroke(r, 14., Stroke::new(LINE, stroke_color));
     if let Some(tab) = icon {
         icons::navigation(p, r.center(), tab, TEXT_PRIMARY);
     } else {
@@ -222,7 +259,9 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
         }
         count += 1;
         ui.separator();
-        ui.horizontal(|ui| {
+        let row_id = ui.make_persistent_id(("app_row", &app.package_name));
+        let bg_slot = ui.painter().add(Shape::Noop);
+        let row_resp = ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(48.), Sense::hover());
             draw_icon(ui, r, state.artwork.get(&app.package_name));
             ui.allocate_ui_with_layout(
@@ -269,17 +308,41 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
                 }
             }
         });
+        let row_rect = row_resp.response.rect.expand2(vec2(XS, 2.));
+        let is_selected = state.app_stage == i + 1;
+        let is_hovered = ui.rect_contains_pointer(row_rect);
+        let sel_t = ui.ctx().animate_bool(row_id.with("sel"), is_selected);
+        let hover_t = ui.ctx().animate_bool(row_id.with("hov"), is_hovered);
+        if (sel_t > 0.0 && sel_t < 1.0) || (hover_t > 0.0 && hover_t < 1.0) {
+            ui.ctx().request_repaint();
+        }
+        let row_bg = theme::lerp_color(
+            theme::lerp_color(Color32::TRANSPARENT, BG_CARD, hover_t),
+            BG_ELEVATED,
+            sel_t,
+        );
+        if row_bg.a() > 0 {
+            ui.painter()
+                .set(bg_slot, Shape::rect_filled(row_rect, RADIUS, row_bg));
+        }
         if state.app_stage == i + 1 {
-            if ui
-                .add_enabled(false, Button::new("Shortcut"))
-                .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
-                .clicked()
-            {
-                if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
-                    state.set_status(true, e.to_string());
+            let (stage_eased, _) = stage_transition(ui.ctx(), state.app_stage);
+            ui.scope(|ui| {
+                if stage_eased < 1.0 {
+                    ui.add_space((1.0 - stage_eased) * 6.0);
+                    ui.set_opacity(0.35 + 0.65 * stage_eased);
                 }
-            }
-            management(ui, state, app);
+                if ui
+                    .add_enabled(false, Button::new("Shortcut"))
+                    .on_disabled_hover_text(application_storage::images::BOOT_BLOCKER)
+                    .clicked()
+                {
+                    if let Err(e) = state.generate_desktop_shortcut(&app.package_name) {
+                        state.set_status(true, e.to_string());
+                    }
+                }
+                management(ui, state, app);
+            });
         }
     }
     if count == 0 {
@@ -342,9 +405,26 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     if state.import_open {
         importer(ui, state);
     }
-    if state.vertical_list {
-        return vertical(ui, state);
-    }
+    let mode_eased = transition_progress(
+        ui.ctx(),
+        egui::Id::new("apps_view_mode_transition"),
+        state.vertical_list,
+        0.18,
+    );
+    ui.scope(|ui| {
+        if mode_eased < 1.0 {
+            ui.add_space((1.0 - mode_eased) * 8.0);
+            ui.set_opacity(0.35 + 0.65 * mode_eased);
+        }
+        if state.vertical_list {
+            vertical(ui, state);
+        } else {
+            render_tiles(ui, state);
+        }
+    });
+}
+
+fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
     let grid = state.apps.len() + 1;
     state.app_stage = state.app_stage.min(grid);
     if state.active_tab == NavTab::Apps
@@ -440,6 +520,7 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
         }
         return;
     }
+    let (stage_eased, stage_dir) = stage_transition(ui.ctx(), state.app_stage);
     let current = state
         .app_stage
         .checked_sub(1)
@@ -453,7 +534,13 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     ui.painter()
         .rect(rect, 16., BG_CARD, Stroke::new(LINE, BORDER_SUBTLE));
     waves(ui, rect);
-    ui.allocate_new_ui(UiBuilder::new().max_rect(rect.shrink(XL)), |ui| {
+    let slide_x = stage_dir * (1.0 - stage_eased) * 14.0;
+    let hero_rect = rect.shrink(XL).translate(vec2(slide_x, 0.0));
+    ui.allocate_new_ui(UiBuilder::new().max_rect(hero_rect), |ui| {
+        ui.set_clip_rect(rect.shrink(2.0));
+        if stage_eased < 1.0 {
+            ui.set_opacity(0.35 + 0.65 * stage_eased);
+        }
         ui.set_max_width(width * 0.6);
         if let Some(app) = &current {
             ui.label(
@@ -522,62 +609,66 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     });
     ui.advance_cursor_after_rect(rect);
     ui.add_space(LG);
-    if let Some(app) = current {
-        management(ui, state, app);
-    } else {
-        ui.columns(2, |cols| {
-            for (col, tab, title, detail) in [
-                (
-                    0,
-                    NavTab::Profiles,
-                    "Profiles",
-                    format!("{} available", state.profiles.len()),
-                ),
-                (
-                    1,
-                    NavTab::Runtime,
-                    "Display preferences",
-                    format!(
-                        "{}   ·   {} FPS",
-                        state.hw_cfg.resolution, state.hw_cfg.fps_limit
+    ui.scope(|ui| {
+        if stage_eased < 1.0 {
+            ui.add_space((1.0 - stage_eased) * 6.0);
+            ui.set_opacity(0.35 + 0.65 * stage_eased);
+        }
+        if let Some(app) = current {
+            management(ui, state, app);
+        } else {
+            ui.columns(2, |cols| {
+                for (col, tab, title, detail) in [
+                    (
+                        0,
+                        NavTab::Profiles,
+                        "Profiles",
+                        format!("{} available", state.profiles.len()),
                     ),
-                ),
-            ] {
-                let ui = &mut cols[col];
-                let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::click());
-                let p = ui.painter();
-                p.rect(
-                    r,
-                    12.,
-                    if response.hovered() {
-                        BG_ELEVATED
-                    } else {
-                        BG_CARD
-                    },
-                    Stroke::new(LINE, BORDER_SUBTLE),
-                );
-                icons::navigation(p, r.left_center() + vec2(30., 0.), tab, ACCENT);
-                p.text(
-                    r.left_center() + vec2(56., -11.),
-                    Align2::LEFT_CENTER,
-                    title,
-                    medium(BODY),
-                    TEXT_PRIMARY,
-                );
-                p.text(
-                    r.left_center() + vec2(56., 11.),
-                    Align2::LEFT_CENTER,
-                    detail,
-                    FontId::proportional(SMALL),
-                    TEXT_MUTED,
-                );
-                if response.clicked() {
-                    state.active_tab = tab;
+                    (
+                        1,
+                        NavTab::Runtime,
+                        "Display preferences",
+                        format!(
+                            "{}   ·   {} FPS",
+                            state.hw_cfg.resolution, state.hw_cfg.fps_limit
+                        ),
+                    ),
+                ] {
+                    let ui = &mut cols[col];
+                    let (r, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::click());
+                    let hover_t = ui
+                        .ctx()
+                        .animate_bool(response.id.with("hov"), response.hovered());
+                    if hover_t > 0.0 && hover_t < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    let fill = theme::lerp_color(BG_CARD, BG_ELEVATED, hover_t);
+                    let p = ui.painter();
+                    p.rect(r, 12., fill, Stroke::new(LINE, BORDER_SUBTLE));
+                    icons::navigation(p, r.left_center() + vec2(30., 0.), tab, ACCENT);
+                    p.text(
+                        r.left_center() + vec2(56., -11.),
+                        Align2::LEFT_CENTER,
+                        title,
+                        medium(BODY),
+                        TEXT_PRIMARY,
+                    );
+                    p.text(
+                        r.left_center() + vec2(56., 11.),
+                        Align2::LEFT_CENTER,
+                        detail,
+                        FontId::proportional(SMALL),
+                        TEXT_MUTED,
+                    );
+                    if response.clicked() {
+                        state.active_tab = tab;
+                    }
                 }
-            }
-        });
-    }
+            });
+        }
+    });
     remove_dialog(ui, state);
 }
 

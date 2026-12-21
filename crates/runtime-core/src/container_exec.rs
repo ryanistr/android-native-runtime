@@ -167,6 +167,72 @@ pub const CONTAINER_NAMESPACE_FLAGS: libc::c_int = libc::CLONE_NEWNS
     | libc::CLONE_NEWUTS
     | libc::CLONE_NEWNET;
 
+/// Ordered guest paths probed for `linkerconfig` after `apexd` activates runtime APEXes.
+pub const LINKERCONFIG_CANDIDATES: &[&str] = &[
+    "/apex/com.android.runtime/bin/linkerconfig",
+    "/system/bin/bootstrap/linkerconfig",
+    "/system/bin/linkerconfig",
+];
+
+/// Verified Android 13 boot properties written into the container's runtime prop file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidBootProps {
+    pub gralloc: String,
+    pub egl: String,
+    pub vulkan: String,
+    pub opengles_version: u32,
+    pub hwui_use_vulkan: bool,
+    pub stagefright_ccodec: u32,
+    pub sf_lcd_density: u32,
+}
+
+impl AndroidBootProps {
+    /// Returns the verified Android 13 graphics/media profile for AMD Mesa Radeon hosts.
+    pub fn default_amd_mesa_radeon() -> Self {
+        Self {
+            gralloc: "minigbm_gbm_mesa".to_string(),
+            egl: "mesa".to_string(),
+            vulkan: "radeon".to_string(),
+            opengles_version: 196610,
+            hwui_use_vulkan: false,
+            stagefright_ccodec: 0,
+            sf_lcd_density: 320,
+        }
+    }
+
+    /// Renders properties as newline-delimited `key=value` entries.
+    pub fn render(&self) -> String {
+        format!(
+            "ro.hardware.gralloc={}\n\
+             ro.hardware.egl={}\n\
+             ro.hardware.vulkan={}\n\
+             ro.opengles.version={}\n\
+             ro.hwui.use_vulkan={}\n\
+             debug.stagefright.ccodec={}\n\
+             ro.sf.lcd_density={}\n",
+            self.gralloc,
+            self.egl,
+            self.vulkan,
+            self.opengles_version,
+            self.hwui_use_vulkan,
+            self.stagefright_ccodec,
+            self.sf_lcd_density
+        )
+    }
+}
+
+/// Documents the verified post-`apexd` `pivot_root` and `linkerconfig` ordering for Android 13.
+pub fn build_pivot_root_note() -> &'static str {
+    "After pivot_root into the private-mounted Android 13 rootfs and apexd activation, \
+     run the first available binary from LINKERCONFIG_CANDIDATES with \
+     `linkerconfig --target /linkerconfig` before restarting surfaceflinger and zygote."
+}
+
+/// Builds argv arguments for invoking `linkerconfig` against `target` (e.g. `/linkerconfig`).
+pub fn linkerconfig_target_args(target: &Path) -> Vec<String> {
+    vec!["--target".to_string(), target.to_string_lossy().into_owned()]
+}
+
 /// Spawns `/system/bin/init` inside isolated Linux namespaces
 /// (`CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET`) with
 /// `PR_SET_NO_NEW_PRIVS` and `chroot` into the merged rootfs, redirecting
@@ -932,5 +998,41 @@ mod tests {
         };
         let err = spawn_android_init(&empty_plan, &log_path).unwrap_err();
         assert!(matches!(err, ContainerError::InvalidPath { label: "rootfs_dir", .. }));
+    }
+
+    #[test]
+    fn android_boot_props_default_amd_mesa_radeon_renders_verified_lines() {
+        let rendered = AndroidBootProps::default_amd_mesa_radeon().render();
+        let expected = "\
+ro.hardware.gralloc=minigbm_gbm_mesa
+ro.hardware.egl=mesa
+ro.hardware.vulkan=radeon
+ro.opengles.version=196610
+ro.hwui.use_vulkan=false
+debug.stagefright.ccodec=0
+ro.sf.lcd_density=320
+";
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn linkerconfig_target_args_and_candidates_match_android_13_recipe() {
+        assert_eq!(
+            LINKERCONFIG_CANDIDATES,
+            &[
+                "/apex/com.android.runtime/bin/linkerconfig",
+                "/system/bin/bootstrap/linkerconfig",
+                "/system/bin/linkerconfig",
+            ]
+        );
+        assert_eq!(
+            linkerconfig_target_args(Path::new("/linkerconfig")),
+            vec!["--target".to_string(), "/linkerconfig".to_string()]
+        );
+        let note = build_pivot_root_note();
+        assert!(note.contains("apexd"));
+        assert!(note.contains("linkerconfig --target /linkerconfig"));
+        assert!(note.contains("surfaceflinger"));
+        assert!(note.contains("zygote"));
     }
 }

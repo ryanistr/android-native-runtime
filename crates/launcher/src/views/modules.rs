@@ -1,28 +1,32 @@
-use crate::state::LauncherState;
+use crate::state::{LauncherState, NavTab};
 use crate::theme::{self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY};
 use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
-    theme::heading(ui,"Modules","Manage local module settings. Android activation is unavailable.");
+    theme::heading(
+        ui,
+        "Modules",
+        "Manage local module settings. Android activation is unavailable.",
+    );
+    render_modules_section(ui, state);
+}
 
+pub fn render_modules_section(ui: &mut egui::Ui, state: &mut LauncherState) {
     // Dependency / Conflict / Collision Resolution Banner
     match &state.module_resolution_order {
-        Ok(order) if order.is_empty()=>{},
+        Ok(order) if order.is_empty() => {}
         Ok(order) => {
             theme::banner_frame(SUCCESS_SOFT, SUCCESS).show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
                         "Module graph valid · {} configured module(s) in dependency order: {}",
                         order.len(),
-                        if order.is_empty() {
-                            "none".to_string()
-                        } else {
-                            order.join(" -> ")
-                        }
+                        order.join(" -> ")
                     ))
                     .color(SUCCESS),
                 );
             });
+            ui.add_space(theme::SM);
         }
         Err(err) => {
             theme::banner_frame(DANGER_SOFT, DANGER).show(ui, |ui| {
@@ -34,17 +38,23 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .strong(),
                 );
             });
+            ui.add_space(theme::SM);
         }
     }
 
-    ui.add_space(theme::SM);
-
     theme::card(ui, |ui| {
-        ui.label(
-            egui::RichText::new(format!("Modules ({} installed)", state.modules.len()))
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Modules ({} installed)", state.modules.len()))
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::secondary_button(ui, "Install module").clicked() {
+                    state.active_tab = NavTab::Installer;
+                }
+            });
+        });
         if state.modules.is_empty() {
             ui.add_space(theme::XS);
             ui.label(
