@@ -224,6 +224,33 @@ fn write_proc_file(path: &[u8], data: &[u8], ignore_enoent: bool) -> std::io::Re
     Ok(())
 }
 
+pub(crate) fn map_current_user_namespace(uid: u32, gid: u32) -> Result<(), SandboxError> {
+    let (uid_map, gid_map) = user_namespace_maps(uid, gid);
+
+    write_proc_file(b"/proc/self/setgroups\0", b"deny", true).map_err(|source| {
+        SandboxError::Syscall {
+            op: "write /proc/self/setgroups",
+            source,
+        }
+    })?;
+    write_proc_file(b"/proc/self/uid_map\0", uid_map.as_bytes(), false).map_err(|source| {
+        SandboxError::Syscall {
+            op: "write /proc/self/uid_map",
+            source,
+        }
+    })?;
+    write_proc_file(b"/proc/self/gid_map\0", gid_map.as_bytes(), false).map_err(|source| {
+        SandboxError::Syscall {
+            op: "write /proc/self/gid_map",
+            source,
+        }
+    })
+}
+
+fn user_namespace_maps(uid: u32, gid: u32) -> (String, String) {
+    (format!("0 {uid} 1\n"), format!("0 {gid} 1\n"))
+}
+
 /// Runs a command inside an isolated user/mount namespace when enabled,
 /// dropping `config.drop_caps` from `CapBnd`, enforcing `PR_SET_NO_NEW_PRIVS`,
 /// and installing seccomp-bpf in the child before `exec`.
@@ -254,8 +281,6 @@ pub fn run_in_userns_with_timeout(
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     let euid = unsafe { libc::geteuid() };
-    let uid_map = format!("0 {uid} 1\n");
-    let gid_map = format!("0 {gid} 1\n");
 
     unsafe {
         cmd.pre_exec(move || {
@@ -271,9 +296,10 @@ pub fn run_in_userns_with_timeout(
                     return Err(std::io::Error::last_os_error());
                 }
                 if enable_userns {
-                    write_proc_file(b"/proc/self/setgroups\0", b"deny", true)?;
-                    write_proc_file(b"/proc/self/uid_map\0", uid_map.as_bytes(), false)?;
-                    write_proc_file(b"/proc/self/gid_map\0", gid_map.as_bytes(), false)?;
+                    map_current_user_namespace(uid, gid).map_err(|error| match error {
+                        SandboxError::Syscall { source, .. } => source,
+                        _ => std::io::Error::other(error.to_string()),
+                    })?;
                 }
             }
 
@@ -465,6 +491,14 @@ pub fn probe_host_capabilities() -> HostCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_namespace_maps_guest_root_to_the_callers_ids() {
+        assert_eq!(
+            user_namespace_maps(1000, 1001),
+            ("0 1000 1\n".to_string(), "0 1001 1\n".to_string())
+        );
+    }
 
     #[test]
     fn host_capabilities_reports_missing_prerequisites() {

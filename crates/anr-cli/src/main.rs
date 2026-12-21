@@ -53,7 +53,7 @@ fn print_help() {
         "anr — Android Native Runtime CLI\n\n\
          USAGE:\n  anr [--json] <SUBCOMMAND> [ARGS]\n\n\
          SUBCOMMANDS:\n  \
-           runtime   stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256 | plan | start | stop | status | config\n  policy-service   start | stop | status\n  \
+           runtime   stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256 | activate SHA256 | plan | start | restart | stop | status | config\n  policy-service   start | stop | status\n  \
            root      status | enable | disable | policy | exec | audit\n  \
            module    install | list | enable | disable | remove\n  \
            profile   list | switch | create | delete\n  \

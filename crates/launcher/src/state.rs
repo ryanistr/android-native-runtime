@@ -274,6 +274,7 @@ pub struct LauncherState {
     pub hw_cfg: RuntimeHardwareConfig,
     pub hw_cfg_path: PathBuf,
     pub global_root_enabled: bool,
+    pub(crate) android: crate::android::Monitor,
 
     pub daemon: SharedRuntimeDaemon,
     pub prompt_broker: PromptBroker,
@@ -376,6 +377,7 @@ impl LauncherState {
             hw_cfg,
             hw_cfg_path,
             global_root_enabled,
+            android: Default::default(),
             daemon,
             prompt_broker: PromptBroker::new(),
             active_tab: NavTab::Apps,

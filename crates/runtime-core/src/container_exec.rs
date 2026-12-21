@@ -1,5 +1,5 @@
 use crate::container::{BootPlan, ContainerError, GuestProcessProbe};
-use crate::sandbox::apply_no_new_privs;
+use crate::sandbox::{apply_no_new_privs, map_current_user_namespace};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -165,6 +165,7 @@ pub const CONTAINER_NAMESPACE_FLAGS: libc::c_int = libc::CLONE_NEWNS
     | libc::CLONE_NEWPID
     | libc::CLONE_NEWIPC
     | libc::CLONE_NEWUTS
+    | libc::CLONE_NEWUSER
     | libc::CLONE_NEWNET;
 
 /// Ordered guest paths probed for `linkerconfig` after `apexd` activates runtime APEXes.
@@ -320,13 +321,21 @@ pub fn spawn_android_init(
             }
         }
 
-        if let Err(err) = apply_no_new_privs() {
-            let msg = format!("no_new_privs:{err}");
-            unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
-        }
+        let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
 
         if unsafe { libc::unshare(CONTAINER_NAMESPACE_FLAGS) } != 0 {
             let msg = format!("unshare:{}", std::io::Error::last_os_error());
+            unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
+        }
+
+        if let Err(err) = map_current_user_namespace(uid, gid) {
+            let msg = format!("user_namespace_map:{err}");
+            unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
+        }
+
+        if let Err(err) = apply_no_new_privs() {
+            let msg = format!("no_new_privs:{err}");
             unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
         }
 
@@ -985,6 +994,7 @@ mod tests {
 
     #[test]
     fn container_namespace_flags_include_mandatory_net_isolation() {
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWUSER, 0);
         assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWNS, 0);
         assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWPID, 0);
         assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWIPC, 0);

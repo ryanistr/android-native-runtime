@@ -330,6 +330,18 @@ fn one_tap_root_toggle_and_selection_contrast() {
 }
 
 #[test]
+fn offline_root_request_does_not_switch_profiles_or_imply_activation() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path().to_path_buf());
+    let mut state = LauncherState::open_with_layout(layout).unwrap();
+    state.set_global_root_enabled(true).unwrap();
+    assert!(!state.live_root_enabled());
+    assert!(state.request_root_restart(true).is_err());
+    assert_eq!(state.active_profile_id(), "default");
+    assert!(!state.root_enabled);
+}
+
+#[test]
 fn global_root_enabled_persists_and_sets_pending_restart() {
     let tmp = TempDir::new().unwrap();
     let layout = StorageLayout::new(tmp.path().to_path_buf());

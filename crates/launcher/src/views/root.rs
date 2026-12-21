@@ -14,10 +14,10 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Root").strong().color(TEXT_PRIMARY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut desired = state.global_root_enabled;
-                let resp = theme::smooth_toggle(ui, &mut desired, true);
+                let mut desired = state.live_root_enabled();
+                let resp = theme::smooth_toggle(ui, &mut desired, !state.android.restarting());
                 if resp.changed() {
-                    if let Err(e) = state.set_global_root_enabled(desired) {
+                    if let Err(e) = state.request_root_restart(desired) {
                         state.set_status(true, e);
                     }
                 }
@@ -68,20 +68,20 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
 
     ui.add_space(theme::LG);
 
-    if state.global_root_enabled {
+    if state.live_root_enabled() {
         let app_rows: Vec<(String, u32, bool)> = state
             .apps
             .iter()
-            .map(|app| {
+            .filter_map(|app| {
                 let pol = state
                     .policies
                     .iter()
                     .find(|p| p.package_name == app.package_name);
-                let uid = pol.map(|p| p.uid).unwrap_or(10000);
+                let uid = pol?.uid;
                 let allowed = pol
                     .map(|p| p.decision == RootDecision::Allow)
                     .unwrap_or(false);
-                (app.package_name.clone(), uid, allowed)
+                Some((app.package_name.clone(), uid, allowed))
             })
             .collect();
 
@@ -95,7 +95,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
             ui.add_space(theme::SM);
             if app_rows.is_empty() {
                 ui.label(
-                    egui::RichText::new("No apps installed yet.")
+                    egui::RichText::new("No app root requests yet.")
                         .size(theme::SMALL)
                         .color(TEXT_MUTED),
                 );

@@ -1,4 +1,5 @@
 mod artwork;
+mod android;
 mod icons;
 pub mod app;
 pub mod state;

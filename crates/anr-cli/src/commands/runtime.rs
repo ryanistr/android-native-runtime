@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+mod android;
 
 fn daemon_pid_path(ctx: &CliContext) -> PathBuf {
     ctx.layout.runtime_dir().join("daemon.pid")
@@ -491,7 +492,7 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
     if command == "config" {
         return cmd_config(&args[1..], json_mode);
     }
-    let ctx = CliContext::open()?;
+    let mut ctx = CliContext::open()?;
     let root = ctx.layout.runtime_dir().join("images");
     match (command, args.len()) {
         ("fetch", 3) | ("stage", 3) | ("verify", 2) => {
@@ -602,76 +603,37 @@ pub fn handle(args: &[String], json_mode: bool) -> Result<(), CliError> {
                 &human,
             );
         }
-        ("start", 1) => {
-            let caps = runtime_core::sandbox::probe_host_capabilities();
-            let blockers = caps.container_blockers();
-            if !caps.can_boot_container() {
-                return Err(CliError::BootFailure(format!(
-                    "{} Missing host prerequisites: {}",
-                    images::BOOT_BLOCKER,
-                    blockers.join(", ")
-                )));
-            }
-            let active = match images::read_active(&root) {
-                Ok(Some(ptr)) => ptr,
-                Ok(None) => {
-                    return Err(CliError::BootFailure(format!(
-                        "{} No active image pair staged under {}. Stage a verified system.img+vendor.img pair first.",
-                        images::BOOT_BLOCKER,
-                        root.display()
-                    )));
-                }
-                Err(err) => {
-                    return Err(CliError::BootFailure(format!(
-                        "{} Failed to read active image pair under {}: {err}",
-                        images::BOOT_BLOCKER,
-                        root.display()
-                    )));
-                }
-            };
-            let profile_id = ctx.active_profile_id();
-            let profile_dir = ctx.layout.profile_dir(profile_id)?;
-            let image_dir = root.join(&active.id);
-            let container_layout = runtime_core::container::ContainerLayout::new(
-                ctx.layout.root_dir().to_path_buf(),
-                image_dir.join("system.img"),
-                image_dir.join("vendor.img"),
-                profile_dir.join("upper"),
-                profile_dir.join("work"),
-                profile_dir.join("data"),
-                ctx.layout.runtime_dir(),
-            );
-            let spec = runtime_core::container::ContainerSpec::new(profile_id, container_layout);
-            if let Err(err) = spec.validate(&caps) {
-                return Err(CliError::BootFailure(format!(
-                    "{} Container layout preflight failed for active image pair '{}': {err}",
-                    images::BOOT_BLOCKER,
-                    active.id
-                )));
-            }
-            return Err(CliError::BootFailure(images::BOOT_BLOCKER.into()));
+        ("start" | "restart" | "supervise", 1) | ("restart" | "supervise", 3) => {
+            return android::start(&mut ctx, args, json_mode)
+        }
+        ("activate",2)=>{
+            let pointer=images::set_active(&root,&args[1])?;
+            print_output(json_mode,&json!(pointer),"Selected verified image pair; boot health pending");
         }
         ("status" | "stop", 1) => {
+            let guest=runtime_core::guest::request(&ctx.layout.runtime_dir(),command=="stop")?;
+            let running=command=="status" && guest.is_some();
+            let ready=running && guest.as_ref().is_some_and(|g|g.ready);
             let caps = runtime_core::sandbox::probe_host_capabilities();
             let blockers = caps.container_blockers();
             print_output(
                 json_mode,
                 &json!({
                     "scope": "local_android",
-                    "available": false,
-                    "running": false,
-                    "boot_backend": false,
-                    "blocker": images::BOOT_BLOCKER,
+                    "available": ready,
+                    "running": running,
+                    "boot_backend": true,
+                    "guest": guest.filter(|_|running),
                     "binderfs_listed": caps.binderfs_listed,
                     "render_node_listed": caps.render_node,
                     "capabilities": caps,
                     "blockers": blockers,
                 }),
-                images::BOOT_BLOCKER,
+                &format!("Local Android running={running} ready={ready}"),
             );
         }
         _ => return Err(CliError::Validation(
-            "expected runtime status | plan | start | stop | config | stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256"
+            "expected runtime status | plan | start | restart | stop | config | stage DIR SHA256 | fetch HTTPS_DIR SHA256 | verify SHA256 | activate SHA256"
                 .into(),
         )),
     }

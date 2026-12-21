@@ -305,6 +305,7 @@ impl LauncherApp {
 
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_android(ctx);
         if !self.theme_applied {
             theme::apply_linear_theme(ctx);
             self.theme_applied = true;

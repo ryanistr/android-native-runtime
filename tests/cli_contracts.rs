@@ -3,6 +3,21 @@ mod common;
 use common::{write_zip, TestHarness};
 
 #[test]
+fn unprovisioned_android_never_reports_a_running_guest() {
+    let h = TestHarness::new();
+    for op in ["start", "restart", "supervise"] {
+        assert_eq!(h.run_anr_json(&["runtime", op]).0, 5);
+    }
+    for op in ["stop", "status"] {
+        let (code, status, _) = h.run_anr_json(&["runtime", op]);
+        assert_eq!(code, 0);
+        assert_eq!(status["running"], false);
+        assert_eq!(status["available"], false);
+        assert!(status["guest"].is_null());
+    }
+}
+
+#[test]
 fn cli_contracts_all_subcommands_and_exit_codes() {
     let h = TestHarness::new();
 
