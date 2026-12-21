@@ -2,6 +2,7 @@ pub mod backend;
 pub mod diagnostics;
 pub mod frame_pacer;
 pub mod gralloc;
+pub mod presenter;
 
 pub use backend::{DisplayServer, GpuSelection, GraphicsApi, GraphicsBackendError, GraphicsConfig};
 pub use diagnostics::{
@@ -10,6 +11,7 @@ pub use diagnostics::{
 };
 pub use frame_pacer::{FrameMetrics, FramePacer, FrameSampleCollector};
 pub use gralloc::{DmaBufDescriptor, GrallocBufferSpec, GrallocError, GrallocUsage, PixelFormat};
+pub use presenter::{PresenterError, PresenterSession, PresenterState, WindowSurfaceSpec};
 
 #[cfg(test)]
 mod tests {

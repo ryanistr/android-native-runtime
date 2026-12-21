@@ -1618,6 +1618,7 @@ dependencies = [
 name = "native-bridge"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "runtime-core",
  "serde",
  "serde_json",

@@ -1,11 +1,15 @@
 pub mod binder;
 pub mod framework;
 pub mod gms_compat;
+pub mod native_bridge;
 pub mod symbols;
 
 pub use binder::{BinderReply, BinderTransaction, BinderTransport};
 pub use framework::{FrameworkCompatRegistry, FrameworkSubsystem};
 pub use gms_compat::{GmsCompatLayer, MicroGCompatState, OAuthFlowState, WebViewCompatState};
+pub use native_bridge::{
+    diagnose_apk_abis, AbiDiagnostic, GuestAbi, GuestAbiParseError, NativeBridgeStatus,
+};
 pub use symbols::{AbiKind, MarshaledSymbol, SymbolDomain, SymbolRegistry, SymbolRegistryError};
 
 #[cfg(test)]
