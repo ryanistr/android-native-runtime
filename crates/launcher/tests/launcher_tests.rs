@@ -328,3 +328,39 @@ fn one_tap_root_toggle_and_selection_contrast() {
     assert_eq!(state.active_profile_id(), "rooted");
     assert!(state.root_enabled);
 }
+
+#[test]
+fn global_root_enabled_persists_and_sets_pending_restart() {
+    let tmp = TempDir::new().unwrap();
+    let layout = StorageLayout::new(tmp.path().to_path_buf());
+    let mut state = LauncherState::open_with_layout(layout.clone()).unwrap();
+
+    assert!(!state.global_root_enabled);
+    assert!(!state.root_cfg.pending_restart);
+
+    state.set_global_root_enabled(true).unwrap();
+    assert!(state.global_root_enabled);
+    assert!(state.root_cfg.pending_restart);
+    assert_eq!(
+        state.status_banner.as_ref().map(|(_, m)| m.as_str()),
+        Some("Root enabled — restart Android instance to mount modules and apply root access.")
+    );
+
+    let reloaded = LauncherState::open_with_layout(layout.clone()).unwrap();
+    assert!(reloaded.global_root_enabled);
+    assert!(reloaded.root_cfg.pending_restart);
+
+    state.root_cfg.pending_restart = false;
+    state.root_cfg.save(&state.root_cfg_path).unwrap();
+
+    state.set_global_root_enabled(false).unwrap();
+    assert!(!state.global_root_enabled);
+    assert!(state.root_cfg.pending_restart);
+    assert_eq!(
+        state.status_banner.as_ref().map(|(_, m)| m.as_str()),
+        Some("Root disabled — restart Android instance to unmount modules and boot without root.")
+    );
+
+    let reloaded_off = LauncherState::open_with_layout(layout).unwrap();
+    assert!(!reloaded_off.global_root_enabled);
+}

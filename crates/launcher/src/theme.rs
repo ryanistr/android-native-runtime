@@ -138,7 +138,7 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui::Response {
-    let size = vec2(38.0, 22.0);
+    let size = vec2(44.0, 24.0);
     let sense = if enabled {
         Sense::click()
     } else {

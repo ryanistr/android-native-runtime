@@ -232,6 +232,40 @@ pub fn seed_profiles(db: &mut StateDb, layout: &StorageLayout) -> Result<(), Lau
     Ok(())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RootSettings {
+    #[serde(default)]
+    global_root_enabled: bool,
+}
+
+impl RootSettings {
+    fn path(layout: &StorageLayout) -> PathBuf {
+        layout.runtime_dir().join("root_settings.json")
+    }
+
+    fn load_or_default(layout: &StorageLayout) -> Self {
+        let path = Self::path(layout);
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, layout: &StorageLayout) -> Result<(), String> {
+        let path = Self::path(layout);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let tmp = path.with_extension("json.tmp");
+        let data = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(&tmp, data).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 /// Shared launcher state wired directly to all backend crates.
 pub struct LauncherState {
     pub layout: StorageLayout,
@@ -240,6 +274,7 @@ pub struct LauncherState {
     pub root_cfg_path: PathBuf,
     pub hw_cfg: RuntimeHardwareConfig,
     pub hw_cfg_path: PathBuf,
+    pub global_root_enabled: bool,
 
     pub daemon: SharedRuntimeDaemon,
     pub prompt_broker: PromptBroker,
@@ -328,6 +363,7 @@ impl LauncherState {
         }
 
         let gpu_diag = probe_gpu_diagnostics();
+        let global_root_enabled = RootSettings::load_or_default(&layout).global_root_enabled;
 
         let mut state = Self {
             layout,
@@ -336,6 +372,7 @@ impl LauncherState {
             root_cfg_path,
             hw_cfg,
             hw_cfg_path,
+            global_root_enabled,
             daemon,
             prompt_broker: PromptBroker::new(),
             active_tab: NavTab::Apps,
@@ -622,6 +659,25 @@ impl LauncherState {
     }
 
     // --- F-50 Root Management ---
+
+    pub fn set_global_root_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        RootSettings {
+            global_root_enabled: enabled,
+        }
+        .save(&self.layout)?;
+        self.global_root_enabled = enabled;
+        self.root_cfg.pending_restart = true;
+        self.root_cfg
+            .save(&self.root_cfg_path)
+            .map_err(|e| e.to_string())?;
+        let msg = if enabled {
+            "Root enabled — restart Android instance to mount modules and apply root access."
+        } else {
+            "Root disabled — restart Android instance to unmount modules and boot without root."
+        };
+        self.set_status(false, msg);
+        Ok(())
+    }
 
     pub fn set_root_enabled(&mut self, enabled: bool) -> Result<(), LauncherError> {
         let profile_id = self.active_profile_id().to_string();
