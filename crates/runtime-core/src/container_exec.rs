@@ -159,8 +159,16 @@ pub fn probe_guest_processes(
     statuses
 }
 
+/// Mandatory Linux namespace isolation flags for spawned Android containers.
+/// Includes `CLONE_NEWNET` so guest daemons (`netd`/`wificond`) cannot mutate the host network stack.
+pub const CONTAINER_NAMESPACE_FLAGS: libc::c_int = libc::CLONE_NEWNS
+    | libc::CLONE_NEWPID
+    | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWUTS
+    | libc::CLONE_NEWNET;
+
 /// Spawns `/system/bin/init` inside isolated Linux namespaces
-/// (`CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS`) with
+/// (`CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET`) with
 /// `PR_SET_NO_NEW_PRIVS` and `chroot` into the merged rootfs, redirecting
 /// stdout and stderr to `log_path`.
 pub fn spawn_android_init(
@@ -235,9 +243,7 @@ pub fn spawn_android_init(
             unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
         }
 
-        let ns_flags =
-            libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
-        if unsafe { libc::unshare(ns_flags) } != 0 {
+        if unsafe { libc::unshare(CONTAINER_NAMESPACE_FLAGS) } != 0 {
             let msg = format!("unshare:{}", std::io::Error::last_os_error());
             unsafe { write_pipe_and_exit(write_fd, msg.as_bytes(), 126) };
         }
@@ -858,6 +864,15 @@ mod tests {
 
         let missing = probe_guest_processes(&tmp.path().join("nonexistent"), &probes);
         assert!(missing.iter().all(|s| !s.running && s.pid.is_none()));
+    }
+
+    #[test]
+    fn container_namespace_flags_include_mandatory_net_isolation() {
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWNS, 0);
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWPID, 0);
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWIPC, 0);
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWUTS, 0);
+        assert_ne!(CONTAINER_NAMESPACE_FLAGS & libc::CLONE_NEWNET, 0);
     }
 
     #[test]
