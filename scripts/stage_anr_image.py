@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Stage a fresh clean-room ANR tree from open AOSP/LineageOS base images.
+
+The recipe extracts the supplied VANILLA system and MAINLINE vendor raw ext4
+images into a new directory, applies the ANR boot contract, installs embedded
+root/allocator artifacts and a caller-supplied native bridge overlay, records
+provenance and hashes, and writes staging.json. It never modifies inputs or
+existing generations. The resulting tree is packed by build_anr_image.py.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+FIXED_MTIME = 1704067200
+OVERLAY_REQUIRED = (
+    "lib64/libndk_translation.so",
+    "lib64/libndk_translation_exec_region.so",
+    "bin/ndk_translation_program_runner_binfmt_misc_arm64",
+    "bin/arm64/linker64",
+    "bin/arm64/app_process64",
+    "etc/init/ndk_translation.rc",
+    "etc/binfmt_misc/arm64_exe",
+    "etc/binfmt_misc/arm64_dyn",
+    "etc/binfmt_misc/arm_exe",
+    "etc/binfmt_misc/arm_dyn",
+    "etc/ld.config.arm64.txt",
+    "etc/cpuinfo.arm64.txt",
+)
+GMS_MARKERS = (
+    "com.google.android.gms",
+    "com.android.vending",
+    "Phonesky",
+    "GmsCore",
+    "GoogleServicesFramework",
+)
+APP_DIRS = (
+    "app",
+    "priv-app",
+    "product/app",
+    "product/priv-app",
+    "system_ext/app",
+    "system_ext/priv-app",
+)
+BUILD_PROP_MARKER = "# ANR product staging additions"
+WAYDROID_PROPS = """\
+ro.hardware.gralloc=minigbm_gbm_mesa
+ro.hardware.egl=mesa
+ro.hardware.vulkan=radeon
+ro.opengles.version=196610
+ro.hwui.use_vulkan=false
+debug.stagefright.ccodec=0
+ro.sf.lcd_density=160
+sys.use_memfd=true
+ro.surface_flinger.default_composition_pixel_format=5
+waydroid.stub_sensors_hal=1
+persist.waydroid.multi_windows=false
+persist.waydroid.width=1280
+persist.waydroid.height=800
+"""
+BUILD_PROP_STRIP = (
+    "ro.dalvik.vm.native.bridge=",
+    "ro.enable.native.bridge.exec=",
+    "ro.dalvik.vm.isa.arm=",
+    "ro.dalvik.vm.isa.arm64=",
+    "ro.system.product.cpu.abilist=",
+    "ro.system.product.cpu.abilist32=",
+    "ro.system.product.cpu.abilist64=",
+    "ro.anr.headless=",
+    "qemu.hw.mainkeys=",
+)
+BUILD_PROP_BLOCK = """\
+# ANR product staging additions
+ro.dalvik.vm.native.bridge=libndk_translation.so
+ro.enable.native.bridge.exec=1
+ro.dalvik.vm.isa.arm64=x86_64
+ro.dalvik.vm.isa.arm=x86
+ro.system.product.cpu.abilist=x86_64,arm64-v8a,x86
+ro.system.product.cpu.abilist32=x86
+ro.system.product.cpu.abilist64=x86_64,arm64-v8a
+ro.anr.headless=1
+qemu.hw.mainkeys=1
+"""
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def subid_ranges(path, user):
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError as error:
+        raise SystemExit(f"cannot read {path}: {error}")
+    ranges = []
+    for line in lines:
+        fields = line.split(":")
+        if len(fields) == 3 and fields[0] == user:
+            ranges.append((int(fields[1]), int(fields[2])))
+    return ranges
+
+
+def reexec_in_userns():
+    if os.environ.get("ANR_IMAGE_STAGER_USERNS") or os.geteuid() == 0:
+        return False
+    if shutil.which("unshare") is None:
+        raise SystemExit("unshare is required to extract Android-owned files")
+    uid = os.getuid()
+    gid = os.getgid()
+    user = os.environ.get("USER") or os.popen("id -un").read().strip()
+    user_ranges = subid_ranges("/etc/subuid", user)
+    group_ranges = subid_ranges("/etc/subgid", user)
+    if not user_ranges or not group_ranges:
+        raise SystemExit(
+            "staging maps Android uids/gids and needs subordinate id ranges "
+            "for the host user in /etc/subuid and /etc/subgid")
+    command = [
+        "unshare", "--user",
+        f"--map-users=0:{uid}:1",
+        f"--map-groups=0:{gid}:1",
+    ]
+    for flag, path, ranges in (
+        ("--map-users", "/etc/subuid", user_ranges),
+        ("--map-groups", "/etc/subgid", group_ranges),
+    ):
+        next_id = 1
+        for start, count in ranges:
+            if next_id > 65535:
+                break
+            # Keep the same host mapping the baseline extractor used: Android
+            # uid/gid 1 maps to subordinate start + 1.
+            skip = 1 if next_id == 1 else 0
+            available = count - skip
+            take = min(available, 65536 - next_id)
+            if take <= 0:
+                continue
+            command.append(
+                f"{flag}={next_id}:{start + skip}:{take}")
+            next_id += take
+        if next_id <= 65535:
+            raise SystemExit(
+                f"insufficient subordinate range in {path} to map Android ids")
+    command.extend([
+        sys.executable, os.path.abspath(__file__), *sys.argv[1:],
+    ])
+    env = os.environ.copy()
+    env["ANR_IMAGE_STAGER_USERNS"] = "1"
+    print("+ re-executing staging in user namespace", file=sys.stderr)
+    os.execvpe(command[0], command, env)
+
+
+def run(command):
+    print("+", " ".join(str(part) for part in command), file=sys.stderr)
+    result = subprocess.run([str(part) for part in command])
+    if result.returncode != 0:
+        raise SystemExit(f"command failed with {result.returncode}: {command[0]}")
+
+
+def require_input(path, kind, label):
+    if not path.exists():
+        raise SystemExit(f"missing {label}: {path}")
+    if kind == "file" and not path.is_file():
+        raise SystemExit(f"{label} must be a regular file: {path}")
+    if kind == "dir" and not path.is_dir():
+        raise SystemExit(f"{label} must be a directory: {path}")
+    return path
+
+
+def extract_image(extractor_dir, image, dest, input_dir, name):
+    link = input_dir / f"{name}.img"
+    link.symlink_to(image.resolve())
+    env = os.environ.copy()
+    py_dir = extractor_dir / "py"
+    env["PYTHONPATH"] = str(py_dir) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    run([sys.executable, py_dir / "imgextractor.py", link, dest])
+
+
+def rewrite_props(path, transform):
+    if not path.is_file():
+        raise SystemExit(f"missing property file: {path}")
+    info = path.stat()
+    text = path.read_text()
+    new_text = transform(text)
+    path.write_text(new_text)
+    os.chmod(path, stat.S_IMODE(info.st_mode))
+    os.chown(path, info.st_uid, info.st_gid)
+
+
+def patch_system_build_prop(text):
+    lines = [line for line in text.splitlines()
+             if not line.startswith(BUILD_PROP_STRIP)
+             and line != BUILD_PROP_MARKER]
+    if not lines or lines[-1] != "# end of file":
+        if lines:
+            lines.append("")
+    block = BUILD_PROP_BLOCK.rstrip("\n").splitlines()
+    return "\n".join(lines + block) + "\n"
+
+
+def patch_odm_build_prop(text):
+    replacements = {
+        "ro.odm.product.cpu.abilist": "ro.odm.product.cpu.abilist=x86_64,arm64-v8a,x86",
+        "ro.odm.product.cpu.abilist32": "ro.odm.product.cpu.abilist32=x86",
+        "ro.odm.product.cpu.abilist64": "ro.odm.product.cpu.abilist64=x86_64,arm64-v8a",
+    }
+    seen = set()
+    lines = []
+    for line in text.splitlines():
+        key = line.split("=", 1)[0]
+        if key in replacements:
+            lines.append(replacements[key])
+            seen.add(key)
+        else:
+            lines.append(line)
+    missing = sorted(set(replacements).difference(seen))
+    if missing:
+        raise SystemExit(
+            f"vendor/odm/etc/build.prop lacks ABI properties: {missing}")
+    return "\n".join(lines) + "\n"
+
+
+def patch_ueventd(text):
+    if "uevent_socket_rcvbuf_size 16M" not in text:
+        raise SystemExit(
+            "ueventd.rc lacks expected uevent_socket_rcvbuf_size 16M line")
+    return text.replace(
+        "uevent_socket_rcvbuf_size 16M",
+        "uevent_socket_rcvbuf_size 1M")
+
+
+def copy_entry(src, dst, uid=None, gid=None, mode=None):
+    info = src.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        if dst.exists() or dst.is_symlink():
+            raise SystemExit(f"overlay would overwrite existing path: {dst}")
+        os.symlink(os.readlink(src), dst)
+        os.lchown(dst, info.st_uid if uid is None else uid,
+                  info.st_gid if gid is None else gid)
+        return
+    if not stat.S_ISREG(info.st_mode):
+        raise SystemExit(f"unsupported overlay entry: {src}")
+    if dst.exists() or dst.is_symlink():
+        raise SystemExit(f"overlay would overwrite existing path: {dst}")
+    shutil.copyfile(src, dst)
+    os.chown(dst, info.st_uid if uid is None else uid,
+             info.st_gid if gid is None else gid)
+    os.chmod(dst, stat.S_IMODE(info.st_mode) if mode is None else mode)
+
+
+def merge_overlay(overlay_root, system_root):
+    records = []
+
+    def walk(src_dir, dst_dir, prefix):
+        entries = sorted(os.scandir(src_dir), key=lambda entry: entry.name)
+        for entry in entries:
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            src = Path(entry.path)
+            dst = dst_dir / entry.name
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                if dst.exists():
+                    if not dst.is_dir() or dst.is_symlink():
+                        raise SystemExit(
+                            f"overlay directory conflicts with file: {dst}")
+                else:
+                    os.mkdir(dst)
+                    os.chown(dst, info.st_uid, info.st_gid)
+                    os.chmod(dst, stat.S_IMODE(info.st_mode))
+                walk(src, dst, rel)
+            else:
+                uid, gid, mode = info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+                if rel.startswith("bin/arm64/") or rel == (
+                        "bin/ndk_translation_program_runner_binfmt_misc_arm64"):
+                    gid = 2000
+                copy_entry(src, dst, uid=uid, gid=gid, mode=mode)
+                record = {
+                    "path": rel,
+                    "mode": f"{mode:04o}",
+                    "uid": uid,
+                    "gid": gid,
+                }
+                if stat.S_ISLNK(info.st_mode):
+                    record["link"] = os.readlink(src)
+                else:
+                    record["size"] = info.st_size
+                    record["sha256"] = sha256_file(src)
+                records.append(record)
+
+    walk(overlay_root, system_root, "")
+    records.sort(key=lambda item: item["path"])
+    return records
+
+
+def install_asset(src, dst, mode, uid=0, gid=0):
+    if dst.exists() or dst.is_symlink():
+        raise SystemExit(f"refusing to overwrite staged file: {dst}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    os.chown(dst, uid, gid)
+    os.chmod(dst, mode)
+
+
+def proprietary_components(root_system):
+    found = []
+    for app_dir in APP_DIRS:
+        directory = root_system / app_dir
+        if not directory.is_dir():
+            continue
+        for entry in sorted(os.listdir(directory)):
+            for marker in GMS_MARKERS:
+                if marker.lower() in entry.lower():
+                    found.append(f"{app_dir}/{entry}")
+                    break
+    return found
+
+
+def validate_staged(out_root):
+    system_root = out_root / "system"
+    root_system = system_root / "system"
+    root_vendor = out_root / "vendor"
+    errors = []
+    build_prop = root_system / "build.prop"
+    if not build_prop.is_file():
+        errors.append("missing system/build.prop")
+    elif "ro.anr.headless=1" not in build_prop.read_text().splitlines():
+        errors.append("system/build.prop lacks exact ro.anr.headless=1")
+    required = (
+        (root_system / "bin/init", "executable", "system/bin/init"),
+        (root_system / "bin/anr-root", "file", "system/bin/anr-root"),
+        (root_system / "bin/anr-su", "file", "system/bin/anr-su"),
+        (root_system / "bin/anr-allocator", "file", "system/bin/anr-allocator"),
+        (root_system / "etc/init/anr-root.rc", "file", "system/etc/init/anr-root.rc"),
+        (root_system / "etc/init/anr-allocator.rc", "file",
+         "system/etc/init/anr-allocator.rc"),
+        (root_system / "etc/ueventd.rc", "file", "system/etc/ueventd.rc"),
+        (root_system / "lib64/libndk_translation.so", "file",
+         "system/lib64/libndk_translation.so"),
+        (root_vendor / "odm/etc", "dir", "vendor/odm/etc"),
+        (root_vendor / "waydroid.prop", "file", "vendor/waydroid.prop"),
+        (root_vendor / "etc/vintf/manifest/anr-allocator.xml", "file",
+         "vendor/etc/vintf/manifest/anr-allocator.xml"),
+    )
+    for path, kind, label in required:
+        if kind == "dir":
+            ok = path.is_dir()
+        elif kind == "executable":
+            ok = path.is_file() and os.access(path, os.X_OK)
+        else:
+            ok = path.is_file()
+        if not ok:
+            errors.append(f"missing {kind}: {label}")
+    if root_system.is_dir():
+        if "uevent_socket_rcvbuf_size 1M" not in (
+                root_system / "etc/ueventd.rc").read_text():
+            errors.append("ueventd.rc still has non-portable socket rcvbuf")
+        if "ro.odm.product.cpu.abilist=x86_64,arm64-v8a,x86" not in (
+                root_vendor / "odm/etc/build.prop").read_text():
+            errors.append("vendor odm build.prop lacks arm64-v8a abilist")
+        if "ro.hardware.gralloc=minigbm_gbm_mesa" not in (
+                root_vendor / "waydroid.prop").read_text():
+            errors.append("vendor/waydroid.prop lacks host graphics overrides")
+        for component in proprietary_components(root_system):
+            errors.append(f"proprietary GMS component found: {component}")
+    config_root = out_root / "config"
+    for part, marker in (
+        ("system", "/system/ u:object_r:rootfs:s0"),
+        ("vendor", "/vendor(/.*)? u:object_r:vendor_file:s0"),
+    ):
+        ctx = config_root / part / f"{part}_file_contexts"
+        if not ctx.is_file():
+            errors.append(f"missing base file_contexts: {part}")
+        elif marker not in ctx.read_text().splitlines():
+            errors.append(f"{part} file_contexts lacks base root rule")
+    if errors:
+        raise SystemExit("staged tree validation failed:\n  " +
+                         "\n  ".join(errors))
+
+
+def normalize_timestamps(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                os.utime(path, (FIXED_MTIME, FIXED_MTIME),
+                         follow_symlinks=False)
+            except (NotImplementedError, PermissionError):
+                pass
+        for name in dirnames:
+            path = Path(dirpath) / name
+            try:
+                os.utime(path, (FIXED_MTIME, FIXED_MTIME),
+                         follow_symlinks=False)
+            except (NotImplementedError, PermissionError):
+                pass
+    os.utime(root, (FIXED_MTIME, FIXED_MTIME))
+
+
+def stage(args):
+    out = Path(args.out).resolve()
+    if out.exists() or out.is_symlink():
+        raise SystemExit(f"output path already exists: {out}")
+    base_system = require_input(
+        Path(args.base_system).resolve(), "file", "base system image")
+    base_vendor = require_input(
+        Path(args.base_vendor).resolve(), "file", "base vendor image")
+    tools_dir = require_input(
+        Path(args.tools).resolve(), "dir", "RomTools tool directory")
+    extractor_dir = tools_dir
+    require_input(extractor_dir / "py/imgextractor.py", "file",
+                  "imgextractor.py")
+    require_input(extractor_dir / "py/ext4.py", "file", "ext4.py")
+    overlay_root = require_input(
+        Path(args.native_bridge_overlay).resolve(), "dir",
+        "native bridge overlay")
+    for rel in OVERLAY_REQUIRED:
+        require_input(overlay_root / rel, "file", f"native bridge overlay {rel}")
+    binaries = {
+        "anr_root": require_input(
+            Path(args.anr_root).resolve(), "file", "anr-root binary"),
+        "anr_su": require_input(
+            Path(args.anr_su).resolve(), "file", "anr-su binary"),
+        "anr_allocator": require_input(
+            Path(args.anr_allocator).resolve(), "file", "anr-allocator binary"),
+    }
+    rc_root = require_input(
+        REPO_ROOT / "crates/anr-su/anr-root.rc", "file", "root init rc")
+    rc_allocator = require_input(
+        REPO_ROOT / "crates/graphics-bridge/allocator/anr-allocator.rc",
+        "file", "allocator init rc")
+    xml_allocator = require_input(
+        REPO_ROOT / "crates/graphics-bridge/allocator/anr-allocator.xml",
+        "file", "allocator VINTF manifest")
+    if not args.native_bridge_provenance.strip():
+        raise SystemExit("--native-bridge-provenance must not be empty")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.parent == out:
+        raise SystemExit("invalid output directory")
+    work = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp.", dir=out.parent))
+    try:
+        input_dir = work / "inputs"
+        input_dir.mkdir()
+        tree = work
+        extract_image(extractor_dir, base_system, tree, input_dir, "system")
+        extract_image(extractor_dir, base_vendor, tree, input_dir, "vendor")
+        for link in input_dir.iterdir():
+            link.unlink()
+        input_dir.rmdir()
+        # Extraction creates <tree>/system and <tree>/vendor directly; the
+        # temporary tree root itself becomes the staged tree.
+        root_system = tree / "system/system"
+        root_vendor = tree / "vendor"
+        if not (root_system / "build.prop").is_file():
+            raise SystemExit("base system extraction did not yield build.prop")
+        if not (root_vendor / "odm/etc/build.prop").is_file():
+            raise SystemExit("base vendor extraction did not yield odm props")
+        for component in proprietary_components(root_system):
+            raise SystemExit(
+                f"base image contains proprietary GMS component: {component}")
+
+        rewrite_props(root_system / "etc/ueventd.rc", patch_ueventd)
+        rewrite_props(root_system / "build.prop", patch_system_build_prop)
+        rewrite_props(root_vendor / "odm/etc/build.prop", patch_odm_build_prop)
+        rewrite_props(root_vendor / "waydroid.prop", lambda _: WAYDROID_PROPS)
+
+        overlay_records = merge_overlay(overlay_root, root_system)
+
+        install_asset(binaries["anr_root"],
+                      root_system / "bin/anr-root", 0o755, 0, 2000)
+        install_asset(binaries["anr_su"],
+                      root_system / "bin/anr-su", 0o755, 0, 2000)
+        install_asset(binaries["anr_allocator"],
+                      root_system / "bin/anr-allocator", 0o755, 0, 2000)
+        install_asset(rc_root, root_system / "etc/init/anr-root.rc", 0o644)
+        install_asset(rc_allocator,
+                      root_system / "etc/init/anr-allocator.rc", 0o644)
+        install_asset(xml_allocator,
+                      root_vendor / "etc/vintf/manifest/anr-allocator.xml",
+                      0o644)
+
+        validate_staged(tree)
+        normalize_timestamps(tree / "system")
+        normalize_timestamps(tree / "vendor")
+
+        staging = {
+            "schema": 1,
+            "arch": "x86_64",
+            "fixed_mtime": FIXED_MTIME,
+            "base": {
+                "system": {
+                    "path": str(base_system),
+                    "sha256": sha256_file(base_system),
+                },
+                "vendor": {
+                    "path": str(base_vendor),
+                    "sha256": sha256_file(base_vendor),
+                },
+            },
+            "native_bridge": {
+                "path": str(overlay_root),
+                "provenance": args.native_bridge_provenance.strip(),
+                "redistribution_reviewed": False,
+                "files": overlay_records,
+            },
+            "artifacts": {
+                name: {
+                    "path": str(path),
+                    "sha256": sha256_file(path),
+                }
+                for name, path in sorted(binaries.items())
+            },
+            "repo_assets": {
+                str(rel): sha256_file(REPO_ROOT / rel)
+                for rel in (
+                    "crates/anr-su/anr-root.rc",
+                    "crates/graphics-bridge/allocator/anr-allocator.rc",
+                    "crates/graphics-bridge/allocator/anr-allocator.xml",
+                )
+            },
+            "transformations": [
+                "system/system/etc/ueventd.rc: uevent_socket_rcvbuf_size 16M -> 1M",
+                "system/system/build.prop: target ABI, native bridge and ro.anr.headless=1 properties",
+                "vendor/odm/etc/build.prop: ABI lists include arm64-v8a",
+                "vendor/waydroid.prop: host graphics and session overrides",
+                "native bridge overlay merged from caller-supplied directory",
+                "embedded root/allocator binaries and init/VINTF assets installed",
+                "extra trimming: none (ADR-0008 requires module audit and live validation)",
+            ],
+            "notice": (
+                "Base images are caller-supplied open-source AOSP/LineageOS "
+                "inputs. The native bridge overlay is caller-supplied and is "
+                "not redistributed by this repository; verify its provenance "
+                "and usage rights before distribution."),
+        }
+        (tree / "staging.json").write_text(
+            json.dumps(staging, indent=2, sort_keys=True) + "\n")
+        os.rename(work, out)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    print(f"staged clean-room tree in {out}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-system", required=True,
+                        help="open-source VANILLA system raw ext4 image")
+    parser.add_argument("--base-vendor", required=True,
+                        help="matching MAINLINE vendor raw ext4 image")
+    parser.add_argument("--out", required=True,
+                        help="new output tree directory (must not exist)")
+    parser.add_argument("--tools", default=os.environ.get("ROMTOOLS_BIN"),
+                        help="RomTools bin directory with py/imgextractor.py")
+    parser.add_argument("--native-bridge-overlay", required=True,
+                        help="caller-supplied authorized translator overlay "
+                             "root (system/lib64, system/bin, system/etc layout)")
+    parser.add_argument("--native-bridge-provenance", required=True,
+                        help="recorded source/license note for the overlay")
+    parser.add_argument("--anr-root", required=True,
+                        help="x86_64-linux-android rootsvc binary")
+    parser.add_argument("--anr-su", required=True,
+                        help="x86_64-linux-android anr-su binary")
+    parser.add_argument("--anr-allocator", required=True,
+                        help="x86_64-linux-android anr-allocator binary")
+    args = parser.parse_args()
+    if args.tools is None:
+        raise SystemExit("--tools or ROMTOOLS_BIN is required")
+    reexec_in_userns()
+    stage(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

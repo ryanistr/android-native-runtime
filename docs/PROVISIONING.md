@@ -27,4 +27,35 @@ This is developer infrastructure. First launch still needs automatic selection f
 
 ## Deterministic repack
 
-`scripts/build_anr_image.py` repacks an unpacked tree containing `system/` and `vendor/` into fixed-size raw ext4 images for local testing. It copies base `fs_config`/`file_contexts` metadata (default `<tree>/config`, or `--config-root`), lets RomTools' `gen_fs-config` and `gen_file-contexts` append entries for new tree files, and packs with `make_ext4fs` at 3221225472 bytes (system) and 805306368 bytes (vendor). When the tree contains Android-owned files the host user cannot read, the script re-executes itself in a user namespace mapped through `/etc/subuid` and `/etc/subgid`; no sudo is required. Output must be a new path: the script stages in a hidden sibling, writes `system.img`, `vendor.img`, `manifest.json`, `build.json` (tool/config/tree hashes), `SHA256SUMS` and the resulting `config/`, runs `e2fsck -fy` and `e2fsck -fn`, zeroes superblock write/check times so repeated builds are byte-identical, then atomically renames the directory. It refuses existing paths and never touches prior generations. Two consecutive builds of the prepared tree produced identical generation `fb429a206a8414ab109bfc39ad890cc324e592e9682ad259f51156dcfbf96684` (system `990b00bf…`, vendor `7b326b54…`, both `e2fsck -fn` clean). This is a deterministic packer for an existing proprietary-derived tree, not yet a clean-room image recipe.
+`scripts/build_anr_image.py` repacks an unpacked tree containing `system/` and `vendor/` into fixed-size raw ext4 images for local testing. It copies base `fs_config`/`file_contexts` metadata (default `<tree>/config`, or `--config-root`), lets RomTools' `gen_fs-config` and `gen_file-contexts` append entries for new tree files, and packs with `make_ext4fs` at 3221225472 bytes (system) and 805306368 bytes (vendor). When the tree contains Android-owned files the host user cannot read, the script re-executes itself in a user namespace mapped through `/etc/subuid` and `/etc/subgid`; no sudo is required. Output must be a new path: the script stages in a hidden sibling, writes `system.img`, `vendor.img`, `manifest.json`, `build.json` (tool/config/tree hashes), `SHA256SUMS` and the resulting `config/`, runs `e2fsck -fy` and `e2fsck -fn`, zeroes superblock write/check times so repeated builds are byte-identical, then atomically renames the directory. It refuses existing paths and never touches prior generations. Two consecutive builds of the prepared tree produced identical generation `fb429a206a8414ab109bfc39ad890cc324e592e9682ad259f51156dcfbf96684` (system `990b00bf…`, vendor `7b326b54…`, both `e2fsck -fn` clean). This is a deterministic packer for an existing tree; use the staging recipe below to build a clean-room base.
+
+## Clean-room staging recipe
+
+`scripts/stage_anr_image.py` builds a fresh staged tree from open-source Android 13 x86-64 LineageOS inputs (VANILLA system and MAINLINE vendor raw ext4 images) without modifying the inputs or any existing RomTools generation. It requires explicit caller inputs:
+
+- `--base-system` and `--base-vendor`: open-source AOSP/LineageOS raw ext4 images.
+- `--native-bridge-overlay DIR`: an authorized ARM64 `libndk_translation` overlay root (`system/` layout: `lib64/libndk_translation*.so`, `bin/arm64/…`, `bin/ndk_translation_program_runner_binfmt_misc_arm64`, `etc/init/ndk_translation.rc`, `etc/binfmt_misc/…`, `etc/ld.config.arm64.txt`, `etc/cpuinfo.arm64.txt`). The overlay is not in the repository and is not redistributed; verify its provenance and usage rights before distribution. `--native-bridge-provenance` records the source/license note.
+- `--anr-root`, `--anr-su`, `--anr-allocator`: x86_64 Android binaries built from this repository. Init and VINTF assets (`crates/anr-su/anr-root.rc`, `crates/graphics-bridge/allocator/anr-allocator.rc`, `anr-allocator.xml`) are read from the checkout.
+- `--tools`: RomTools bin directory (`py/imgextractor.py` and `py/ext4.py`).
+
+The script re-executes inside a subordinate-id user namespace, extracts fresh system and vendor trees and base config, rejects images containing GMS package directories (`app`, `priv-app`, `product/app`, `product/priv-app`, `system_ext/app`, `system_ext/priv-app`), then applies the boot contract: `ueventd.rc` rcvbuf 16M→1M, system native-bridge/ARM64 ABI/`ro.anr.headless=1` properties, ODM ABI lists with `arm64-v8a`, host graphics `waydroid.prop`, overlay merge with zero overwrite (owners/modes recorded), and installation of root/allocator binaries and init/VINTF assets. It validates required files and base `file_contexts` root rules, normalizes timestamps, writes `staging.json` with input/overlay/artifact hashes and transformations, stages in a hidden sibling and renames atomically; existing outputs are refused. It performs no additional trimming because the base has no `module-info.json` and new-image boot validation is unavailable; F-60 trims remain uncommitted until audited and live-tested.
+
+Example run (paths illustrative):
+
+```sh
+python3 scripts/stage_anr_image.py \
+  --base-system images/system.img --base-vendor images/vendor.img \
+  --native-bridge-overlay /path/to/authorized-overlay/system \
+  --native-bridge-provenance "authorized local translator; redistribution reviewed" \
+  --anr-root target/x86_64-linux-android/debug/rootsvc \
+  --anr-su target/x86_64-linux-android/debug/anr-su \
+  --anr-allocator target/allocator/anr-allocator \
+  --tools /path/to/RomTools/tool/bin \
+  --out /path/to/fresh-staged-tree
+
+python3 scripts/build_anr_image.py --tree /path/to/fresh-staged-tree \
+  --config-root /path/to/fresh-staged-tree/config \
+  --tools /path/to/RomTools/tool/bin --out /path/to/fresh-output
+```
+
+Measured 2026-12-22 from the local LineageOS 20.0 VANILLA `system.img` (`30c87ee4…`) and MAINLINE `vendor.img` (`5cc42675…`) with the local restricted API 33 overlay: the staged tree contains no GMS components; repeated stage/build runs produced identical `system.img` (`4fa4f55b…`), `vendor.img` (`1206a6b7…`) and `manifest.json` (`804d068d…`, generation `804d068d…`), both `e2fsck -fn` clean. `debugfs` confirmed ANR binaries at `/system/bin/anr-root`, `/system/bin/anr-su`, `/system/bin/anr-allocator` (0:2000 0755, `u:object_r:system_file:s0`), init rc files at 0644, `libndk_translation.so` (0:0 0644, `u:object_r:system_lib_file:s0`), target build props, `uevent_socket_rcvbuf_size 1M`, host graphics `vendor/waydroid.prop`, and `anr-allocator.xml` under `/vendor/etc/vintf/manifest`. The staged images have not been booted: creating the required idmapped loop mounts needs host privilege (`sudo`/root) that is not available non-interactively in this environment, so production guest boot of this clean-room generation remains unverified. The local overlay is Google-SDK-derived and restricted: the recipe proves reproducibility/build composition only, not clean-room redistribution of that overlay.

@@ -1,0 +1,10 @@
+# Embedded root infrastructure. Inactive unless the host supervisor enables it.
+service anr-root /system/bin/anr-root --listen /dev/anr/rootsvc.sock --upstream /dev/anr/rootsvc-host.sock
+    class late_start
+    user root
+    group root
+    disabled
+on property:ro.anr.root.enabled=1
+    start anr-root
+on property:ro.anr.root.enabled=0
+    stop anr-root
