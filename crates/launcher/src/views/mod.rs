@@ -2,6 +2,7 @@ pub mod apps;
 pub mod diagnostics;
 pub mod installer;
 pub mod modules;
+pub mod playstore;
 pub mod profiles;
 pub mod recovery;
 pub mod root;

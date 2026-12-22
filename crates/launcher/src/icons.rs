@@ -25,6 +25,10 @@ pub fn navigation(p: &Painter, c: Pos2, tab: NavTab, color: Color32) {
                 }
             }
         }
+        NavTab::PlayStore => {
+            p.rect_stroke(Rect::from_center_size(xy(0., 0.), Vec2::splat(17.)), 3.5, s);
+            line(&[(-3, -5), (5, 0), (-3, 5), (-3, -5)]);
+        }
         NavTab::Runtime => {
             line(&[(-11, 0), (-6, 0), (-3, -9), (2, 9), (6, 0), (11, 0)]);
         }

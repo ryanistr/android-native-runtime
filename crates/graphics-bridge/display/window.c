@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -46,6 +47,22 @@ static int connect_socket(const char *path) {
         return -1;
     }
     return fd;
+}
+
+static void dump_frame(const char *path, const unsigned char *pixels,
+                       int width, int height, int pitch) {
+    FILE *out = fopen(path, "wb");
+    if (!out) return;
+    fprintf(out, "P6\n%d %d\n255\n", width, height);
+    for (int y = 0; y < height; y++) {
+        const unsigned char *row = pixels + (size_t)y * (size_t)pitch;
+        for (int x = 0; x < width; x++) {
+            fputc(row[x * 4 + 0], out);
+            fputc(row[x * 4 + 1], out);
+            fputc(row[x * 4 + 2], out);
+        }
+    }
+    fclose(out);
 }
 
 static int android_key(SDL_Keycode key) {
@@ -170,6 +187,11 @@ int anr_window_main(int argc, char **argv) {
         }
         if (!SDL_UpdateTexture(texture, NULL, pixels, pitch) ||
             !SDL_RenderTexture(renderer, texture, NULL, NULL) || !SDL_RenderPresent(renderer)) goto fail;
+        {
+            const char *dump_path = getenv("ANR_WINDOW_DUMP");
+            if (dump_path && *dump_path)
+                dump_frame(dump_path, pixels, width, height, pitch);
+        }
         frames++;
         bytes_billed += (uint64_t)width * (uint64_t)height * 4;
     }

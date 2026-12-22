@@ -308,6 +308,7 @@ impl LauncherApp {
         self.rendered_views.insert(tab);
         match tab {
             NavTab::Apps => views::apps::render(ui, &mut self.state),
+            NavTab::PlayStore => views::playstore::render(ui, &mut self.state),
             NavTab::Runtime => views::runtime::render(ui, &mut self.state),
             NavTab::Root | NavTab::Modules => views::root::render(ui, &mut self.state),
             NavTab::Installer => views::installer::render(ui, &mut self.state),

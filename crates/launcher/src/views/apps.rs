@@ -115,11 +115,33 @@ fn parse_apk_inputs(base: &str, splits: &str) -> Vec<PathBuf> {
 }
 
 fn name(pkg: &str) -> String {
+    match pkg {
+        "com.android.vending" => return "Play Store".into(),
+        "com.google.android.gms" => return "Google Play Services".into(),
+        "io.github.vvb2060.keyattestation" => return "Key Attestation".into(),
+        _ => {}
+    }
     let mut text = pkg.rsplit('.').next().unwrap_or(pkg).replace('_', " ");
     if let Some(first) = text.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
     text
+}
+
+fn display_name(state: &LauncherState, pkg: &str) -> String {
+    if matches!(
+        pkg,
+        "com.android.vending"
+            | "com.google.android.gms"
+            | "io.github.vvb2060.keyattestation"
+    ) {
+        return name(pkg);
+    }
+    state
+        .artwork
+        .label(pkg)
+        .map(str::to_string)
+        .unwrap_or_else(|| name(pkg))
 }
 
 // Draw the backdrop in screen coordinates. No game artwork or assets are bundled.
@@ -210,6 +232,7 @@ fn tile(
 ) -> Response {
     let size = if selected { 82. } else { 58. };
     let (r, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let icon_rect = r;
     let sel_t = ui.ctx().animate_bool(response.id.with("sel"), selected);
     let hover_t = ui
         .ctx()
@@ -228,9 +251,9 @@ fn tile(
     p.rect_filled(r, 14., fill);
     p.rect_stroke(r, 14., Stroke::new(LINE, stroke_color));
     if let Some(tab) = icon {
-        icons::navigation(p, r.center(), tab, TEXT_PRIMARY);
+        icons::navigation(p, icon_rect.center(), tab, TEXT_PRIMARY);
     } else {
-        draw_icon(ui, r.shrink(4.), artwork);
+        draw_icon(ui, icon_rect.shrink(4.), artwork);
     }
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label));
@@ -269,7 +292,7 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
                 Layout::top_down(Align::LEFT),
                 |ui| {
                     ui.add(
-                        Label::new(RichText::new(name(&app.package_name)).font(medium(BODY)))
+                        Label::new(RichText::new(display_name(state, &app.package_name)).font(medium(BODY)))
                             .truncate(),
                     );
                     ui.add(
@@ -446,13 +469,14 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                         (state.apps[i - 1].package_name.as_str(), None)
                     };
                     let selected = state.app_stage == i;
+                    let label = if icon.is_some() {
+                        title.to_string()
+                    } else {
+                        display_name(state, title)
+                    };
                     let response = tile(
                         ui,
-                        &if icon.is_some() {
-                            title.to_string()
-                        } else {
-                            name(title)
-                        },
+                        &label,
                         icon,
                         state.artwork.get(title),
                         selected,
@@ -480,7 +504,7 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
         let query = state.app_search.to_lowercase();
         let mut count = 0;
         ui.horizontal_wrapped(|ui| {
-            for (index, app) in state.apps.iter().enumerate() {
+            for (index, app) in state.apps.clone().into_iter().enumerate() {
                 if !app.package_name.to_lowercase().contains(&query) {
                     continue;
                 }
@@ -489,7 +513,7 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                     vec2(126., 96.),
                     Layout::top_down(Align::Center),
                     |ui| {
-                        let title = name(&app.package_name);
+                        let title = display_name(state, &app.package_name);
                         if tile(
                             ui,
                             &title,
@@ -541,7 +565,7 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                     .color(SECONDARY),
             );
             ui.add(
-                Label::new(RichText::new(name(&app.package_name)).font(medium(DISPLAY))).truncate(),
+                Label::new(RichText::new(display_name(state, &app.package_name)).font(medium(DISPLAY))).truncate(),
             );
             ui.add(Label::new(RichText::new(&app.package_name).color(TEXT_MUTED)).truncate())
                 .on_hover_text(&app.package_name);

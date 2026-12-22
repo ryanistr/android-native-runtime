@@ -172,10 +172,11 @@ impl RuntimeHardwareConfig {
     }
 }
 
-/// Sidebar navigation tabs covering all 8 launcher views (F-48..F-56).
+/// Sidebar navigation tabs covering all 9 launcher views (F-48..F-56).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavTab {
     Apps,
+    PlayStore,
     Runtime,
     Root,
     Modules,
@@ -186,8 +187,9 @@ pub enum NavTab {
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 8] = [
+    pub const ALL: [NavTab; 9] = [
         NavTab::Apps,
+        NavTab::PlayStore,
         NavTab::Runtime,
         NavTab::Root,
         NavTab::Modules,
@@ -200,6 +202,7 @@ impl NavTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Apps => "App list",
+            Self::PlayStore => "Play Store",
             Self::Runtime => "Performance",
             Self::Root => "Root access",
             Self::Modules => "Modules",
@@ -275,6 +278,7 @@ pub struct LauncherState {
     pub hw_cfg_path: PathBuf,
     pub global_root_enabled: bool,
     pub(crate) android: crate::android::Monitor,
+    pub play: crate::playstore::EmbeddedPlay,
 
     pub daemon: SharedRuntimeDaemon,
     pub prompt_broker: PromptBroker,
@@ -378,6 +382,7 @@ impl LauncherState {
             hw_cfg_path,
             global_root_enabled,
             android: Default::default(),
+            play: Default::default(),
             daemon,
             prompt_broker: PromptBroker::new(),
             active_tab: NavTab::Apps,
@@ -952,6 +957,7 @@ impl LauncherState {
             let mut pm = ProfileManager::new(&mut self.db, &self.layout);
             pm.switch_profile(id)?
         };
+        self.play.stop();
         self.app_stage = 0;
         self.app_search.clear();
         self.import_open = false;
