@@ -41,6 +41,10 @@ for dir in dev mnt linkerconfig tmp; do
     mount -t tmpfs -o mode=0755,nosuid tmpfs "$root/$dir"
 done
 chmod 1777 "$root/tmp"
+test -f "$display_jar"
+cp "$display_jar" "$root/dev/anr-display.jar"
+chmod 0444 "$root/dev/anr-display.jar"
+chown 0:0 "$root/dev/anr-display.jar"
 mount --bind "$data" "$root/data"
 mount -o remount,bind,nosuid,nodev "$root/data"
 mkdir -p "$root/mnt/old_root" "$root/dev/pts" "$root/dev/dri" "$root/dev/socket" \
@@ -63,5 +67,7 @@ bind_file "$display" run/user/1000/wayland-0
 mount -t devpts devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 "$root/dev/pts"
 mount -t proc proc -o nosuid,nodev,noexec "$root/proc"
 mount -t sysfs sysfs -o ro,nosuid,noexec,nodev "$root/sys"
+cg_rel=$(sed -n 's/^0:://p' /proc/self/cgroup)
+mount --bind "/sys/fs/cgroup$cg_rel" "$root/sys/fs/cgroup"
 cd "$root"
 exec "$bootstrap"

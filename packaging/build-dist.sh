@@ -13,12 +13,12 @@ echo "[build-dist] Output: ${DIST_DIR}"
 git -C "$REPO_DIR" diff --quiet HEAD -- || { echo "Commit tracked changes before packaging" >&2; exit 1; }
 mkdir -p "${DIST_DIR}"
 
-echo "[build-dist] Building release binaries (anr, anr-launcher, anr-su)..."
+echo "[build-dist] Building release binaries (anr, anr-window, anr-launcher, anr-su)..."
 cargo build --locked --release --manifest-path "${REPO_DIR}/Cargo.toml" \
-  -p anr-cli -p launcher -p anr-su
+  -p anr-cli -p anr-window -p launcher -p anr-su
 
 BIN_DIR="${REPO_DIR}/target/release"
-for bin in anr anr-launcher anr-su; do
+for bin in anr anr-window anr-launcher anr-su; do
   if [[ ! -x "${BIN_DIR}/${bin}" ]]; then
     echo "ERROR: expected release binary ${BIN_DIR}/${bin} not found" >&2
     exit 1
@@ -37,6 +37,7 @@ mkdir -p "${DEB_ROOT}/DEBIAN" \
 
 cp "${SCRIPT_DIR}/deb/DEBIAN/control" "${DEB_ROOT}/DEBIAN/control"
 install -m 0755 "${BIN_DIR}/anr" "${DEB_ROOT}/usr/bin/anr"
+install -m 0755 "${BIN_DIR}/anr-window" "${DEB_ROOT}/usr/bin/anr-window"
 install -m 0755 "${BIN_DIR}/anr-launcher" "${DEB_ROOT}/usr/bin/anr-launcher"
 install -m 0755 "${BIN_DIR}/anr-su" "${DEB_ROOT}/usr/bin/anr-su"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${DEB_ROOT}/usr/share/applications/anr-launcher.desktop"
@@ -65,6 +66,7 @@ BIN_PKG_NAME="android-native-runtime-${VERSION}-linux-x86_64"
 BIN_STAGE="${STAGE_DIR}/${BIN_PKG_NAME}"
 mkdir -p "${BIN_STAGE}"
 install -m 0755 "${BIN_DIR}/anr" "${BIN_STAGE}/anr"
+install -m 0755 "${BIN_DIR}/anr-window" "${BIN_STAGE}/anr-window"
 install -m 0755 "${BIN_DIR}/anr-launcher" "${BIN_STAGE}/anr-launcher"
 install -m 0755 "${BIN_DIR}/anr-su" "${BIN_STAGE}/anr-su"
 install -m 0644 "${SCRIPT_DIR}/anr-launcher.desktop" "${BIN_STAGE}/anr-launcher.desktop"

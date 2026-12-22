@@ -46,6 +46,15 @@ pub struct ParsedAppBundle {
     pub merged_native_libs: BTreeMap<String, NativeLibEntry>,
 }
 
+pub(crate) fn apk_limits() -> ZipLimits {
+    ZipLimits {
+        max_entries: 16384,
+        max_single_file_bytes: 128 * 1024 * 1024,
+        max_total_uncompressed_bytes: 512 * 1024 * 1024,
+        ..ZipLimits::default()
+    }
+}
+
 /// Parses a single APK file from disk.
 pub fn parse_apk_file(path: &Path) -> Result<ParsedApk, PackageError> {
     let bytes = fs::read(path)?;
@@ -54,14 +63,14 @@ pub fn parse_apk_file(path: &Path) -> Result<ParsedApk, PackageError> {
 
 /// Parses a single APK from raw ZIP bytes.
 pub fn parse_apk_bytes(apk_bytes: &[u8]) -> Result<ParsedApk, PackageError> {
-    let limits = ZipLimits::default();
+    let limits = apk_limits();
     let _entries = validate_zip_bytes(apk_bytes, &limits)?;
     let sig_info = extract_apk_signature(apk_bytes)?;
     parse_metadata(apk_bytes,sig_info.sig_sha256)
 }
 
 pub(crate) fn parse_metadata(apk_bytes:&[u8],sig_sha256:String)->Result<ParsedApk,PackageError>{
-    let limits = ZipLimits::default();
+    let limits = apk_limits();
 
     let tmp = TempDir::new()?;
     extract_zip_bytes_safe(apk_bytes, tmp.path(), &limits)?;
@@ -148,7 +157,7 @@ pub fn parse_app_bundle(apk_paths: &[&Path]) -> Result<ParsedAppBundle, PackageE
 
 fn parse_xapk_or_apks_archive(archive_path: &Path) -> Result<ParsedAppBundle, PackageError> {
     let bytes = fs::read(archive_path)?;
-    let limits = ZipLimits::default();
+    let limits = apk_limits();
     let _entries = validate_zip_bytes(&bytes, &limits)?;
 
     let tmp = TempDir::new()?;

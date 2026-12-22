@@ -52,12 +52,27 @@ impl LauncherApp {
                     ui.add_space(MD);
                     ui.separator();
                     ui.add_space(SM);
-                    ui.label(
-                        RichText::new("Local Android unavailable")
-                            .color(TEXT_MUTED)
-                            .size(SMALL),
-                    )
-                    .on_hover_text(application_storage::images::BOOT_BLOCKER);
+                    let (label, tip) = match self.state.android.last.as_ref() {
+                        Some(status) if status.ready => (
+                            format!("Local Android ready · {}", status.profile),
+                            format!(
+                                "Generation {} · profile {} · {}",
+                                status.generation,
+                                status.profile,
+                                if status.rooted { "rooted" } else { "unrooted" }
+                            ),
+                        ),
+                        Some(_) => (
+                            "Local Android starting".to_string(),
+                            "Android is initializing".to_string(),
+                        ),
+                        None => (
+                            "Local Android unavailable".to_string(),
+                            "Start Android with `anr runtime start`".to_string(),
+                        ),
+                    };
+                    ui.label(RichText::new(label).color(TEXT_MUTED).size(SMALL))
+                        .on_hover_text(tip);
                     if self.state.root_cfg.safe_mode {
                         theme::status_badge(ui, "Safe mode", WARNING, WARNING_SOFT);
                     }

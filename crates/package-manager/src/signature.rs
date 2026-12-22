@@ -1,5 +1,6 @@
 use crate::error::PackageError;
-use module_engine::zip_extract::{validate_zip_bytes, ZipLimits};
+use crate::apk::apk_limits;
+use module_engine::zip_extract::validate_zip_bytes;
 use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -30,7 +31,7 @@ pub fn reject_signature_mutation() -> Result<(), PackageError> {
 /// signer continuity, not whether the first signer is the official publisher.
 pub fn extract_apk_signature(apk_bytes: &[u8]) -> Result<ApkSignatureInfo, PackageError> {
     ensure_signature_preservation_allowed()?;
-    validate_zip_bytes(apk_bytes, &ZipLimits::default())?;
+    validate_zip_bytes(apk_bytes, &apk_limits())?;
     let tmp = TempDir::new()?;
     let path = tmp.path().join("input.apk");
     fs::write(&path,apk_bytes)?;

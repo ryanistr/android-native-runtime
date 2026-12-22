@@ -12,7 +12,7 @@ die() { printf 'ANR: %s\n' "$*" >&2; exit 1; }
 prefix=$HOME/.local
 root=$prefix/lib/android-native-runtime
 share=$prefix/share
-targets=("$prefix/bin/anr" "$prefix/bin/anr-launcher" "$prefix/bin/anr-su"
+targets=("$prefix/bin/anr" "$prefix/bin/anr-window" "$prefix/bin/anr-launcher" "$prefix/bin/anr-su"
          "$share/applications/anr-launcher.desktop" "$share/icons/hicolor/scalable/apps/anr-launcher.svg")
 [[ ! -L $root ]] || die "Unexpected symlink at $root"
 if [[ -e $root ]]; then
@@ -47,6 +47,7 @@ if (( ${#missing[@]} )); then
     die "Missing: ${missing[*]}. See https://github.com/ryanistr/android-native-runtime/blob/main/docs/INSTALLATION.md"
 fi
 printf "extern int sqlite3_libversion_number(void); int main(void){return sqlite3_libversion_number();}" | cc -x c - -lsqlite3 -o /dev/null || die "Install SQLite development libraries."
+pkg-config --exists sdl3 || die "Install SDL3 development libraries (sdl3.pc)."
 [[ ${1:-} != --check ]] || exit 0
 for path in "${targets[@]}"; do
     if [[ -e $path || -L $path ]]; then
@@ -65,16 +66,16 @@ if [[ ! -d $version ]]; then
     [[ $(git -C "$work/src" rev-parse HEAD) == "$revision" ]] || die "Source revision mismatch"
     cd "$work/src"
     export CARGO_PROFILE_DEV_DEBUG=0
-    cargo build --locked --target-dir "${CARGO_TARGET_DIR:-$work/target}" -p anr-cli -p launcher -p anr-su
+    cargo build --locked --target-dir "${CARGO_TARGET_DIR:-$work/target}" -p anr-cli -p anr-window -p launcher -p anr-su
     mkdir "$work/output"
-    for bin in anr anr-launcher anr-su; do
+    for bin in anr anr-window anr-launcher anr-su; do
         install -m755 "${CARGO_TARGET_DIR:-$work/target}/debug/$bin" "$work/output/"
     done
     install -m644 LICENSE crates/launcher/assets/Inter-OFL.txt packaging/anr-launcher.svg "$work/output/"
     sed "s|^Exec=.*|Exec=$prefix/bin/anr-launcher|" packaging/anr-launcher.desktop >"$work/output/anr-launcher.desktop"
     cd "$work/output"
     desktop-file-validate anr-launcher.desktop
-    sha256sum anr anr-su anr-launcher anr-launcher.desktop anr-launcher.svg LICENSE Inter-OFL.txt >SHA256SUMS
+    sha256sum anr anr-window anr-su anr-launcher anr-launcher.desktop anr-launcher.svg LICENSE Inter-OFL.txt >SHA256SUMS
     cd "$root"
     mv -T "$work/output" "$version"
 fi

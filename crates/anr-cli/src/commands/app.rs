@@ -139,7 +139,8 @@ fn cmd_launch(args: &[String], json_mode: bool) -> Result<(), CliError> {
         .ok_or_else(|| CliError::Validation("usage: anr app launch <pkg>".to_string()))?;
     let ctx = CliContext::open()?;
     let profile = ctx.active_profile_id();
-    let activity = PackageManager::new().launch_app(&ctx.db, &ctx.layout, profile, pkg)?;
+    let session =
+        PackageManager::new().launch_app_window(&ctx.db, &ctx.layout, profile, pkg)?;
     print_output(
         json_mode,
         &json!({
@@ -147,9 +148,15 @@ fn cmd_launch(args: &[String], json_mode: bool) -> Result<(), CliError> {
             "package_name": pkg,
             "profile_id": profile,
             "backend": "local",
-            "activity": activity,
+            "activity": session.activity,
+            "session": session.session,
+            "display": session.display,
+            "socket": session.socket,
         }),
-        &format!("Android confirmed activity '{activity}'"),
+        &format!(
+            "Android confirmed activity '{}' on display {} (session {})",
+            session.activity, session.display, session.session
+        ),
     );
     Ok(())
 }

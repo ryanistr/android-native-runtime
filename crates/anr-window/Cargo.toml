@@ -1,0 +1,11 @@
+[package]
+name = "anr-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SDL3 Wayland toplevel presenter for one per-app ANR display stream"
+
+[[bin]]
+name = "anr-window"
+path = "src/main.rs"

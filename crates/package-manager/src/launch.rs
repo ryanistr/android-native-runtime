@@ -1,6 +1,16 @@
 //! Package visibility is local metadata. An external device cannot satisfy a launch.
 use crate::{PackageError, PackageManager};
 use application_storage::{db::StateDb, layout::StorageLayout};
+use runtime_core::guest::display::{
+    spawn_presenter, start_display, DisplayError, DisplaySession, DEFAULT_HEIGHT, DEFAULT_WIDTH,
+};
+
+fn display_error(error: DisplayError) -> PackageError {
+    match error {
+        DisplayError::Io(error) => PackageError::Guest(error.to_string()),
+        other => PackageError::Guest(other.to_string()),
+    }
+}
 
 impl PackageManager {
     pub fn launch_app(
@@ -10,6 +20,17 @@ impl PackageManager {
         profile: &str,
         package: &str,
     ) -> Result<String, PackageError> {
+        self.launch_app_window(db, layout, profile, package)
+            .map(|session| session.activity)
+    }
+
+    pub fn launch_app_window(
+        &self,
+        db: &StateDb,
+        layout: &StorageLayout,
+        profile: &str,
+        package: &str,
+    ) -> Result<DisplaySession, PackageError> {
         let record = self
             .get_app(db, layout, package)?
             .ok_or_else(|| PackageError::Validation("Package has not been imported.".into()))?;
@@ -18,9 +39,27 @@ impl PackageManager {
                 "Package belongs to another profile.".into(),
             ));
         }
-        Err(PackageError::Guest(
-            application_storage::images::BOOT_BLOCKER.into(),
-        ))
+        let runtime = layout.runtime_dir();
+        let status = runtime_core::guest::request(&runtime, false)
+            .map_err(|error| PackageError::Guest(format!("Android guest status failed: {error}")))?
+            .ok_or_else(|| PackageError::Guest("Android guest is unavailable.".into()))?;
+        if !status.ready {
+            return Err(PackageError::Guest("Android guest is not ready.".into()));
+        }
+        if status.profile != profile {
+            return Err(PackageError::PolicyViolation(
+                "Active Android guest belongs to another profile.".into(),
+            ));
+        }
+        let session = start_display(&runtime, package, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+            .map_err(display_error)?;
+        if let Err(error) = spawn_presenter(&runtime, &session, false) {
+            if let Err(stop) = runtime_core::guest::display::stop_display(&runtime, &session.session) {
+                eprintln!("failed to stop display session {}: {stop}", session.session);
+            }
+            return Err(PackageError::Io(error));
+        }
+        Ok(session)
     }
 }
 

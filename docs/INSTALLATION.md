@@ -4,7 +4,7 @@ The native library and CLI are usable. Android boot, service registration, live 
 
 ## Prerequisites
 
-Use a regular Linux x86-64 desktop user, Rust stable with Cargo, a compiler and linker, Git, curl, CA certificates, pkg-config, SQLite development files, desktop-file-utils, Java, Android build tools (aapt and apksigner) and working desktop libraries. See [Debian dependencies](../README.md#reproduce-the-host-checks). Install prerequisites through trusted package sources. The script checks availability and reports missing dependencies. It does not install system packages automatically.
+Use a regular Linux x86-64 desktop user, Rust stable with Cargo, a compiler and linker, Git, curl, CA certificates, pkg-config, SQLite and SDL3 development files (`sqlite3.pc`/`sdl3.pc`), desktop-file-utils, Java, Android build tools (aapt and apksigner), slirp4netns (guest networking), and working desktop libraries. `scripts/test_install.sh` runs the launcher smoke test under nested headless `kwin_wayland --virtual`, or under `xvfb-run` when KWin is unavailable. See [Debian dependencies](../README.md#reproduce-the-host-checks). Install prerequisites through trusted package sources. The script checks availability and reports missing dependencies. It does not install system packages automatically.
 
 | Host | Status |
 |---|---|

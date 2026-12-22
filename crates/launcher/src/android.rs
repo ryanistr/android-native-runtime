@@ -10,7 +10,7 @@ type Probe = JoinHandle<Result<Option<Status>, String>>;
 
 #[derive(Default)]
 pub(crate) struct Monitor {
-    last: Option<Status>,
+    pub(crate) last: Option<Status>,
     worker: Option<Probe>,
     restart_from: Option<String>,
     next: Option<Instant>,

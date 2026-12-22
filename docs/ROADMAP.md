@@ -1,6 +1,6 @@
 # Delivery roadmap
 
-Current gate: **Phase 1 has no demonstrated Android execution baseline.** Past M1–M6 labels track host development. Use the [13 acceptance checks](READINESS.md) to decide release readiness. A passing component suite cannot close an Android gate.
+Current gate: **Phase 2/3 and authenticated Play delivery remain open; a prepared-image Android execution baseline is measured.** On the prepared Waydroid-derived baseline, the production CLI boots the isolated guest, launches two apps on one boot with independent per-app Wayland windows, resizes and closes one independently, delivers pointer/key input to Android focus, and stops cleanly. Interactive account sign-in is reported working by the operator. A clean-room minimal ANR product image (the deterministic repack builder works on the prepared tree), authenticated Play delivery, game validation, full Keystore enforcement, SELinux enforcing policy and FPS results remain open. Past M1–M6 labels track host development. Use the [13 acceptance checks](READINESS.md) to decide release readiness. A passing component suite cannot close an Android gate.
 
 | Phase | Required work | Exit evidence |
 |---|---|---|

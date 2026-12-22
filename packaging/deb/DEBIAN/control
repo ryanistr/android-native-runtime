@@ -4,7 +4,7 @@ Section: misc
 Priority: optional
 Architecture: amd64
 Maintainer: ANR Contributors <noreply@example.com>
-Depends: ca-certificates, curl, aapt, apksigner, libc6, libsqlite3-0, libgl1, libegl1, libx11-6, libxkbcommon0
+Depends: ca-certificates, curl, aapt, apksigner, libc6, libsqlite3-0, libgl1, libegl1, libx11-6, libxkbcommon0, libsdl3-0, slirp4netns
 Description: Android Native Runtime development tools for Linux x86-64
  Local APK library, image staging, experimental ARM64 translation and
  host policy tools. This build cannot boot Android or run Android games.

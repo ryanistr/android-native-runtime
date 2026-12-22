@@ -100,6 +100,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "anr-window"
+version = "0.1.0"
+
+[[package]]
 name = "application-storage"
 version = "0.1.0"
 dependencies = [

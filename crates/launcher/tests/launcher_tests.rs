@@ -110,7 +110,7 @@ fn imports_but_refuses_launch_without_runtime_then_creates_shortcut_and_removes(
 
     let error = state.launch_app("com.anr.launcher.test").unwrap_err();
     assert!(
-        matches!(error,launcher::LauncherError::Package(package_manager::PackageError::Guest(ref msg)) if msg==application_storage::images::BOOT_BLOCKER)
+        matches!(error,launcher::LauncherError::Package(package_manager::PackageError::Guest(ref msg)) if msg.contains("Android guest is unavailable"))
     );
     assert!(state.daemon.active_sessions().is_empty());
 

@@ -1,0 +1,9 @@
+service anr-allocator /system/bin/anr-allocator
+    class hal animation
+    interface aidl android.hardware.graphics.allocator.IAllocator/default
+    user system
+    group graphics
+    disabled
+
+on property:init.svc.vendor.graphics.allocator-4-0=running
+    start anr-allocator

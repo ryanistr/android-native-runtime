@@ -611,13 +611,19 @@ impl LauncherState {
     }
 
     pub fn launch_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
-        let activity = PackageManager::new().launch_app(
+        let session = PackageManager::new().launch_app_window(
             &self.db,
             &self.layout,
             self.active_profile_id(),
             pkg,
         )?;
-        self.set_status(false, format!("Android confirmed activity '{activity}'"));
+        self.set_status(
+            false,
+            format!(
+                "Android confirmed activity '{}' on display {}",
+                session.activity, session.display
+            ),
+        );
         Ok(())
     }
 

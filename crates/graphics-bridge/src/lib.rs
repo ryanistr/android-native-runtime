@@ -5,6 +5,10 @@ pub mod gralloc;
 pub mod presenter;
 pub mod wayland_client;
 
+#[cfg(test)]
+#[path = "../allocator/request.rs"]
+mod allocator_request;
+
 pub use backend::{DisplayServer, GpuSelection, GraphicsApi, GraphicsBackendError, GraphicsConfig};
 pub use diagnostics::{
     probe_display_sockets, probe_display_sockets_at, probe_gpu_diagnostics, DisplaySocketProbe,

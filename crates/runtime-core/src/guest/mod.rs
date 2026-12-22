@@ -11,9 +11,12 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread::sleep,
+    thread::{self, sleep},
     time::{Duration, Instant},
 };
+
+pub mod display;
+mod session;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,13 +130,18 @@ pub fn namespace_args(uid: u32, gid: u32, subuid: u32, subgid: u32) -> io::Resul
     }
     let mut args = vec!["--user".to_string()];
     // netd installs inclusive 0..INT_MAX policy routes, even on single-user Android.
+    // Android's isolated processes use uid/gid 90000..99999; the 65536 subordinate
+    // ids are fully consumed, so the unused tail 65435..65534 is traded for 99000..99099.
     for (flag, map) in [
         ("--map-users", format!("0:{uid}:1")),
-        ("--map-users", format!("1:{}:65534", subuid + 1)),
+        ("--map-users", format!("1:{}:65434", subuid + 1)),
+        ("--map-users", format!("99000:{}:100", subuid + 65435)),
         ("--map-users", format!("65535:{subuid}:1")),
         ("--map-users", format!("2147483647:{last}:1")),
         ("--map-groups", format!("0:{gid}:1")),
-        ("--map-groups", format!("1:{}:65535", subgid + 1)),
+        ("--map-groups", format!("1:{}:65434", subgid + 1)),
+        ("--map-groups", format!("99000:{}:100", subgid + 65435)),
+        ("--map-groups", format!("65535:{subgid}:1")),
     ] {
         args.extend([flag.into(), map]);
     }
@@ -366,6 +374,16 @@ pub fn supervise(
     if !display.metadata()?.file_type().is_socket() {
         return Err(io::Error::other("missing Wayland socket"));
     }
+    let display_jar = display::write_display_jar(runtime)?;
+    let displays = runtime.join("displays");
+    match fs::symlink_metadata(&displays) {
+        Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(&displays)?,
+        Ok(_) => return Err(io::Error::other("invalid display session directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::create_dir(&displays)?;
+    fs::set_permissions(&displays, fs::Permissions::from_mode(0o700))?;
     let bootstrap = runtime.join("guest-bootstrap");
     let tmp = runtime.join("guest-bootstrap.tmp");
     let mut file = OpenOptions::new()
@@ -400,6 +418,7 @@ pub fn supervise(
             .env("system", config.system)
             .env("vendor", config.vendor)
             .env("display", display)
+            .env("display_jar", display_jar)
             .env("bootstrap", bootstrap)
             .env("props", props)
             .stdin(Stdio::null())
@@ -407,6 +426,7 @@ pub fn supervise(
     );
     let pid = init_pid(&mut guest.0)?;
     let mut slirp = network(pid)?;
+    let shared = std::sync::Arc::new(session::Shared::new(pid, runtime.to_path_buf()));
     let mut state = Status {
         module_mounts: overlays.into_iter().map(|(_, target)| target).collect(),
         generation,
@@ -422,35 +442,62 @@ pub fn supervise(
     let mut next_probe = Instant::now();
     loop {
         if guest.0.try_wait()?.is_some() || slirp.0.try_wait()?.is_some() {
+            shared.cancel_all();
+            wait_idle(&shared, Duration::from_secs(2));
             return Err(io::Error::other("Android init or slirp exited"));
         }
         if !started && Instant::now() > deadline {
+            shared.cancel_all();
+            wait_idle(&shared, Duration::from_secs(2));
             return Err(io::Error::other("Android readiness timeout"));
         }
         if !started && Instant::now() >= next_probe {
             probe(&mut state)?;
+            state.window_open |= shared.has_active_sessions();
             started = state.ready;
             next_probe = Instant::now() + Duration::from_secs(2);
         }
         match listener.accept() {
             Ok((mut client, _)) => {
                 client.set_read_timeout(Some(Duration::from_secs(1)))?;
-                let mut cmd = String::new();
-                if (&mut client).take(16).read_to_string(&mut cmd).is_err() {
+                client.set_write_timeout(Some(Duration::from_secs(10)))?;
+                let mut bytes = Vec::new();
+                if (&mut client).take(64 * 1024 + 1).read_to_end(&mut bytes).is_err()
+                    || bytes.is_empty()
+                    || bytes.len() > 64 * 1024
+                {
+                    continue;
+                }
+                let Ok(cmd) = String::from_utf8(bytes) else {
+                    continue;
+                };
+                if cmd.trim_start().starts_with('{') {
+                    let shared = shared.clone();
+                    thread::spawn(move || {
+                        let response = session::handle_request(&shared, cmd.trim());
+                        let _ = serde_json::to_writer(&mut client, &response);
+                        let _ = client.flush();
+                    });
                     continue;
                 }
                 match cmd.as_str() {
                     "stop\n" => {
+                        shared.shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+                        shared.cancel_all();
+                        wait_idle(&shared, Duration::from_secs(6));
                         drop(slirp);
                         drop(guest);
-                        fs::remove_file(&socket)?;
+                        let _ = fs::remove_file(&socket);
+                        let _ = fs::remove_dir_all(&displays);
                         state.ready = false;
+                        state.window_open = false;
                         drop(lock);
                         let _ = serde_json::to_writer(client, &state);
                         return Ok(());
                     }
                     "status\n" => {
                         probe(&mut state)?;
+                        state.window_open |= shared.has_active_sessions();
                         started |= state.ready;
                         let _ = serde_json::to_writer(client, &state);
                     }
@@ -458,7 +505,18 @@ pub fn supervise(
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(100)),
-            Err(e) => return Err(e),
+            Err(e) => {
+                shared.cancel_all();
+                wait_idle(&shared, Duration::from_secs(2));
+                return Err(e);
+            }
         }
+    }
+}
+
+fn wait_idle(shared: &session::Shared, limit: Duration) {
+    let until = Instant::now() + limit;
+    while !shared.idle() && Instant::now() < until {
+        sleep(Duration::from_millis(25));
     }
 }
