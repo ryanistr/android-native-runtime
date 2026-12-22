@@ -3,7 +3,7 @@
 set -euo pipefail
 install_anr_host() {
 umask 022
-revision=6cf8cc342b626fc48f5a39f24394d4b5653c3f48
+revision=c8db3dae9b515f7a7aabd3da6a78bab72935a0b5
 repo=https://github.com/ryanistr/android-native-runtime.git
 die() { printf 'ANR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -ne 0 ]] || die "Run as your desktop user without sudo."
