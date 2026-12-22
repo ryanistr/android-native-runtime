@@ -53,6 +53,53 @@ class StagingTransforms(unittest.TestCase):
         with self.assertRaises(SystemExit):
             stage.patch_odm_build_prop("ro.other=1\n")
 
+    def test_trim_profile_removes_stock_and_keeps_required(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in stage.TRIM_COMPONENTS:
+                (root / rel).mkdir(parents=True)
+            (root / "product/media").mkdir(parents=True)
+            (root / "product/media/bootanimation.zip").write_bytes(b"zip")
+            (root / "product/media/bootanimation-dark.zip").symlink_to(
+                "bootanimation.zip")
+            for keep in (
+                "product/app/webview",
+                "system_ext/priv-app/Settings",
+                "system_ext/priv-app/SystemUI",
+                "system_ext/priv-app/StorageManager",
+                "priv-app/PackageInstaller",
+                "priv-app/DocumentsUI",
+                "priv-app/NetworkStack",
+                "app/KeyChain",
+                "app/CertInstaller",
+                "priv-app/SettingsProvider",
+            ):
+                (root / keep).mkdir(parents=True)
+            removed = stage.apply_trim(root)
+            self.assertEqual(removed, sorted(
+                list(stage.TRIM_COMPONENTS) +
+                list(stage.TRIM_BOOT_ANIMATION)))
+            for rel in stage.TRIM_COMPONENTS:
+                self.assertFalse((root / rel).exists())
+            self.assertFalse((root / "product/media/bootanimation.zip").exists())
+            self.assertFalse(
+                (root / "product/media/bootanimation-dark.zip").is_symlink())
+            for keep in (
+                "product/app/webview",
+                "system_ext/priv-app/Settings",
+                "system_ext/priv-app/SystemUI",
+                "system_ext/priv-app/StorageManager",
+                "priv-app/PackageInstaller",
+                "priv-app/DocumentsUI",
+                "priv-app/NetworkStack",
+                "app/KeyChain",
+                "app/CertInstaller",
+                "priv-app/SettingsProvider",
+            ):
+                self.assertTrue((root / keep).is_dir())
+            with self.assertRaises(SystemExit):
+                stage.apply_trim(root)
+
     def test_proprietary_component_detection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

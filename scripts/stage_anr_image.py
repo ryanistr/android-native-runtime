@@ -49,6 +49,59 @@ APP_DIRS = (
     "system_ext/app",
     "system_ext/priv-app",
 )
+# Conservative F-60 removals: stock media/launcher/wallpaper/printing/telephony
+# apps and boot animation assets. Core framework, SystemUI, permission dialog
+# host, Settings, WebView, networking and package/app storage stay intact.
+TRIM_COMPONENTS = (
+    "app/BasicDreams",
+    "app/BookmarkProvider",
+    "app/CameraExtensionsProxy",
+    "app/CompanionDeviceManager",
+    "app/EasterEgg",
+    "app/NfcNci",
+    "app/PrintRecommendationService",
+    "app/PrintSpooler",
+    "app/SecureElement",
+    "app/SimAppDialog",
+    "app/WallpaperBackup",
+    "priv-app/BlockedNumberProvider",
+    "priv-app/BuiltInPrintService",
+    "priv-app/LiveWallpapersPicker",
+    "priv-app/MmsService",
+    "priv-app/MtpService",
+    "priv-app/SoundPicker",
+    "priv-app/Telecom",
+    "priv-app/TelephonyProvider",
+    "priv-app/TeleService",
+    "product/app/Aperture",
+    "product/app/ApertureLensLauncher",
+    "product/app/Backgrounds",
+    "product/app/DeskClock",
+    "product/app/Etar",
+    "product/app/ExactCalculator",
+    "product/app/Gallery2",
+    "product/app/Jelly",
+    "product/app/LocalContactsBackup",
+    "product/app/PhotoTable",
+    "product/app/Recorder",
+    "product/app/ThemesStub",
+    "product/priv-app/Contacts",
+    "product/priv-app/Eleven",
+    "product/priv-app/OneTimeInitializer",
+    "system_ext/app/Profiles",
+    "system_ext/app/WAPPushManager",
+    "system_ext/priv-app/EmergencyInfo",
+    "system_ext/priv-app/LineageParts",
+    "system_ext/priv-app/QuickAccessWallet",
+    "system_ext/priv-app/Seedvault",
+    "system_ext/priv-app/ThemePicker",
+    "system_ext/priv-app/TrebuchetQuickStep",
+    "system_ext/priv-app/WaydroidUpdater",
+)
+TRIM_BOOT_ANIMATION = (
+    "product/media/bootanimation.zip",
+    "product/media/bootanimation-dark.zip",
+)
 BUILD_PROP_MARKER = "# ANR product staging additions"
 WAYDROID_PROPS = """\
 ro.hardware.gralloc=minigbm_gbm_mesa
@@ -312,6 +365,29 @@ def install_asset(src, dst, mode, uid=0, gid=0):
     os.chmod(dst, mode)
 
 
+def apply_trim(root_system):
+    removed = []
+    missing = []
+    for rel in TRIM_COMPONENTS:
+        path = root_system / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            removed.append(rel)
+        else:
+            missing.append(rel)
+    for rel in TRIM_BOOT_ANIMATION:
+        path = root_system / rel
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            removed.append(rel)
+        else:
+            missing.append(rel)
+    if missing:
+        raise SystemExit("trim profile expected paths are missing: " +
+                         ", ".join(missing))
+    return sorted(removed)
+
+
 def proprietary_components(root_system):
     found = []
     for app_dir in APP_DIRS:
@@ -475,6 +551,7 @@ def stage(args):
         rewrite_props(root_vendor / "odm/etc/build.prop", patch_odm_build_prop)
         rewrite_props(root_vendor / "waydroid.prop", lambda _: WAYDROID_PROPS)
 
+        trimmed = apply_trim(root_system) if args.trim else []
         overlay_records = merge_overlay(overlay_root, root_system)
 
         install_asset(binaries["anr_root"],
@@ -529,6 +606,10 @@ def stage(args):
                     "crates/graphics-bridge/allocator/anr-allocator.xml",
                 )
             },
+            "trim": {
+                "profile": "minimal" if args.trim else "none",
+                "removed": trimmed,
+            },
             "transformations": [
                 "system/system/etc/ueventd.rc: uevent_socket_rcvbuf_size 16M -> 1M",
                 "system/system/build.prop: target ABI, native bridge and ro.anr.headless=1 properties",
@@ -536,6 +617,8 @@ def stage(args):
                 "vendor/waydroid.prop: host graphics and session overrides",
                 "native bridge overlay merged from caller-supplied directory",
                 "embedded root/allocator binaries and init/VINTF assets installed",
+                ("F-60 minimal trim: removed %d stock/wallpaper/telephony/boot-animation paths"
+                 % len(trimmed)) if args.trim else
                 "extra trimming: none (ADR-0008 requires module audit and live validation)",
             ],
             "notice": (
@@ -574,6 +657,9 @@ def main():
                         help="x86_64-linux-android anr-su binary")
     parser.add_argument("--anr-allocator", required=True,
                         help="x86_64-linux-android anr-allocator binary")
+    parser.add_argument("--trim", action="store_true",
+                        help="apply the conservative F-60 minimal trim profile; "
+                             "requires live validation of the resulting image")
     args = parser.parse_args()
     if args.tools is None:
         raise SystemExit("--tools or ROMTOOLS_BIN is required")
