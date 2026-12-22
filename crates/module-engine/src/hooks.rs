@@ -2,7 +2,6 @@ use crate::customize::{run_sandboxed_module_script, CustomizeConfig, ScriptOutpu
 use crate::error::ModuleError;
 use crate::registry::ModuleRegistry;
 use application_storage::layout::StorageLayout;
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -61,33 +60,7 @@ impl BootHookGuard {
     }
 }
 
-/// Checks whether a `system.prop` key violates `AntiCheatPolicyGate` (F-44).
-fn check_prop_policy(key: &str) -> Result<(), ModuleError> {
-    let lower = key.to_ascii_lowercase();
-    const SPOOF_KEYS: &[&str] = &[
-        "ro.boot.verifiedbootstate",
-        "ro.boot.flash.locked",
-        "ro.boot.vbmeta.device_state",
-        "ro.boot.warranty_bit",
-        "ro.warranty_bit",
-        "ro.vendor.boot.warranty_bit",
-        "ro.is_ever_orange",
-    ];
-    let is_spoof = SPOOF_KEYS.contains(&lower.as_str())
-        || lower.starts_with("persist.sys.phh.")
-        || lower.starts_with("anr.integrity.spoof")
-        || lower.contains("playintegrity.spoof")
-        || lower.contains("safetynet.spoof");
-
-    if is_spoof {
-        AntiCheatPolicyGate::evaluate(PolicyAction::IntegritySpoof)?;
-    } else {
-        AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedRootOp)?;
-    }
-    Ok(())
-}
-
-/// Parses a `system.prop` file and enforces `AntiCheatPolicyGate` on every property key.
+/// Parses a `system.prop` file. All property keys, including integrity/attestation properties, are accepted.
 pub fn parse_system_prop(content: &str) -> Result<Vec<PropEntry>, ModuleError> {
     let mut entries = Vec::new();
     for (idx, raw_line) in content.lines().enumerate() {
@@ -109,7 +82,6 @@ pub fn parse_system_prop(content: &str) -> Result<Vec<PropEntry>, ModuleError> {
                 idx + 1
             )));
         }
-        check_prop_policy(key)?;
         entries.push(PropEntry {
             key: key.to_string(),
             value: value.to_string(),

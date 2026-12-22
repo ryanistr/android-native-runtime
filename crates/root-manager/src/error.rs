@@ -2,7 +2,6 @@ use application_storage::db::DbError;
 use application_storage::layout::LayoutError;
 use application_storage::profile::ProfileError;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::PolicyError;
 use runtime_core::proto::ProtoError;
 use thiserror::Error;
 
@@ -14,9 +13,6 @@ pub enum RootManagerError {
 
     #[error("policy violation: {0}")]
     PolicyViolation(String),
-
-    #[error("anti-cheat policy gate rejected action: {0}")]
-    PolicyGate(#[from] PolicyError),
 
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
@@ -57,7 +53,6 @@ impl RootManagerError {
                 ExitCode::ValidationError
             }
             Self::PolicyViolation(_) | Self::Prompt(_) => ExitCode::PolicyViolation,
-            Self::PolicyGate(e) => e.exit_code(),
             Self::Layout(LayoutError::InvalidIdentifier { exit_code, .. }) => *exit_code,
             Self::Layout(LayoutError::Io(_)) => ExitCode::ValidationError,
             Self::Profile(ProfileError::NotFound(_)) => ExitCode::ValidationError,

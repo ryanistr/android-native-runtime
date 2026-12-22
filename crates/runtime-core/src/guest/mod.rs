@@ -108,7 +108,7 @@ impl Provision {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Status {
-    pub module_mounts: Vec<String>,
+    pub module_ids: Vec<String>,
     pub generation: String,
     pub profile: String,
     pub rooted: bool,
@@ -116,6 +116,69 @@ pub struct Status {
     pub ready: bool,
     pub network_validated: bool,
     pub window_open: bool,
+}
+
+/// Enabled modules staged into the guest, with overlay lower layers in
+/// highest-priority-first order. `modules` is in dependency order.
+#[derive(Debug, Clone, Default)]
+pub struct GuestModules {
+    pub modules: Vec<(String, PathBuf)>,
+    pub system_lowers: Vec<PathBuf>,
+    pub vendor_lowers: Vec<PathBuf>,
+}
+
+impl GuestModules {
+    pub fn from_ordered(modules: Vec<(String, PathBuf)>) -> io::Result<Self> {
+        let mut system_lowers = Vec::new();
+        let mut vendor_lowers = Vec::new();
+        for (id, dir) in modules.iter().rev() {
+            if id.contains(['/', '\\', '\n', ':']) || id.is_empty() {
+                return Err(io::Error::other("invalid module id for guest staging"));
+            }
+            let text = dir.to_string_lossy();
+            if text.contains([':', '\n']) {
+                return Err(io::Error::other(
+                    "module path contains an overlay separator",
+                ));
+            }
+            if dir.join("system").is_dir() {
+                system_lowers.push(dir.clone());
+            }
+            if dir.join("vendor").is_dir() {
+                vendor_lowers.push(dir.join("vendor"));
+            }
+        }
+        Ok(Self {
+            modules,
+            system_lowers,
+            vendor_lowers,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+}
+
+fn copy_module_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&from)?;
+            let _ = fs::remove_file(&to);
+            std::os::unix::fs::symlink(target, &to)?;
+        } else if meta.is_dir() {
+            copy_module_tree(&from, &to)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to)?;
+            fs::set_permissions(&to, fs::Permissions::from_mode(meta.permissions().mode()))?;
+        }
+    }
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755))
 }
 
 pub fn namespace_args(uid: u32, gid: u32, subuid: u32, subgid: u32) -> io::Result<Vec<String>> {
@@ -297,19 +360,39 @@ fn probe(state: &mut Status) -> io::Result<()> {
         } else {
             service == Some("stopped") || service.is_none()
         };
-    if state.ready && !state.module_mounts.is_empty() {
-        let mounts = fs::read_to_string(format!("/proc/{}/mountinfo", state.init_pid))?;
-        state.ready = state.module_mounts.iter().all(|target| {
-            mounts.lines().any(|line| {
-                let mut fields = line.split_whitespace();
-                fields.nth(4) == Some(target.as_str())
-                    && fields.next().is_some_and(|opts| {
-                        ["ro", "nosuid", "nodev", "noexec"]
-                            .iter()
-                            .all(|required| opts.split(',').any(|o| o == *required))
-                    })
-            })
-        });
+    if state.ready && !state.module_ids.is_empty() {
+        let result = Command::new("timeout")
+            .args([
+                "-k",
+                "1",
+                "5",
+                "nsenter",
+                "-t",
+                &state.init_pid.to_string(),
+                "-U",
+                "-m",
+                "-p",
+                "-n",
+                "-i",
+                "-u",
+                "--root",
+                "--wd=/",
+                "--",
+                "/system/bin/sh",
+                "-c",
+                &{
+                    let mut script = String::from("export PATH=/system/bin:/vendor/bin\n");
+                    for id in &state.module_ids {
+                        script.push_str(&format!(
+                            "test -f /data/adb/modules/{id}/module.prop || exit 1\n"
+                        ));
+                    }
+                    script.push_str("test -f /dev/anr-pfs-done || exit 1\nexit 0");
+                    script
+                },
+            ])
+            .output()?;
+        state.ready = result.status.success();
     }
     state.window_open = lines
         .next()
@@ -326,9 +409,9 @@ pub fn supervise(
     rooted: bool,
     config: Provision,
     generation: String,
-    overlays: Vec<(PathBuf, String)>,
+    modules: GuestModules,
 ) -> io::Result<()> {
-    if !rooted && !overlays.is_empty() {
+    if !rooted && !modules.is_empty() {
         return Err(io::Error::other("unrooted guest cannot mount modules"));
     }
     let lock = OpenOptions::new()
@@ -366,6 +449,24 @@ pub fn supervise(
             return Err(io::Error::other("noncanonical guest directory"));
         }
     }
+    // Stage enabled modules into the guest /data tree and record boot order.
+    let modules_dir = data.join("adb/modules");
+    fs::create_dir_all(&modules_dir)?;
+    fs::create_dir_all(data.join("adb/modules_update"))?;
+    for (id, dir) in &modules.modules {
+        let dest = modules_dir.join(id);
+        if dest.exists() {
+            fs::remove_dir_all(&dest)?;
+        }
+        copy_module_tree(dir, &dest)?;
+    }
+    let order: String = modules
+        .modules
+        .iter()
+        .map(|(id, _)| format!("{id}\n"))
+        .collect();
+    fs::write(data.join("adb/anr-modules.order"), order)?;
+
     let display = PathBuf::from(
         std::env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::other("missing XDG_RUNTIME_DIR"))?,
@@ -400,17 +501,26 @@ pub fn supervise(
     } else {
         "ro.anr.root.enabled=0\n"
     });
+    if rooted {
+        // Baseline values so integrity modules can see and normalize them.
+        props.push_str(
+            "ro.boot.verifiedbootstate=green\n\
+             ro.boot.flash.locked=1\n\
+             ro.boot.vbmeta.device_state=locked\n\
+             ro.boot.veritymode=enforcing\n\
+             ro.boot.warranty_bit=0\n\
+             ro.warranty_bit=0\n\
+             ro.vendor.boot.warranty_bit=0\n\
+             ro.secureboot.lockstate=locked\n\
+             vendor.boot.verifiedbootstate=green\n",
+        );
+    }
     // SAFETY: these calls only read process credentials.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let mut guest = Owned(
         Command::new("/usr/bin/unshare")
             .args(namespace_args(uid, gid, config.subuid, config.subgid)?)
             .args(["/bin/sh", "-ec", include_str!("mount.sh"), "anr-mount"])
-            .args(
-                overlays
-                    .iter()
-                    .flat_map(|(path, target)| [path.as_os_str(), std::ffi::OsStr::new(target)]),
-            )
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("stage", stage)
@@ -421,6 +531,33 @@ pub fn supervise(
             .env("display_jar", display_jar)
             .env("bootstrap", bootstrap)
             .env("props", props)
+            .env(
+                "module_system_lowers",
+                modules
+                    .system_lowers
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            )
+            .env(
+                "module_vendor_lowers",
+                modules
+                    .vendor_lowers
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            )
+            .env(
+                "module_dirs",
+                modules
+                    .modules
+                    .iter()
+                    .map(|(_, path)| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            )
             .stdin(Stdio::null())
             .spawn()?,
     );
@@ -428,7 +565,7 @@ pub fn supervise(
     let mut slirp = network(pid)?;
     let shared = std::sync::Arc::new(session::Shared::new(pid, runtime.to_path_buf()));
     let mut state = Status {
-        module_mounts: overlays.into_iter().map(|(_, target)| target).collect(),
+        module_ids: modules.modules.iter().map(|(id, _)| id.clone()).collect(),
         generation,
         profile: profile.into(),
         rooted,

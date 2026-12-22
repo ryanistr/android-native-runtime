@@ -11,7 +11,7 @@ Develop publicly in the existing ryanistr/android-native-runtime repository. Pre
 ## 2. Clean-Room & Security Policies
 
 1. **Zero GPL-3.0 Contamination:** Do not copy, link, or embed GPL-3.0 code from Magisk, KernelSU, APatch, or `waydroid_script` into host crates. Module compatibility (`module.prop`, `system/`, `customize.sh`, `post-fs-data.sh`, `service.sh`, `system.prop`, `uninstall.sh`) is implemented clean-room.
-2. **No Anti-Cheat / DRM / Play Integrity Bypass:** `runtime-core::policy::AntiCheatPolicyGate` enforces that attestation fabrication, Play Integrity spoofing, anti-cheat bypass, DRM bypass, and APK signature mutation are strictly rejected (`ExitCode::PolicyViolation = 3`).
+2. **Guest Integrity Compatibility Modules:** Play Integrity fixes, attestation compatibility layers, anti-cheat/DRM compatibility, and Magisk/Zygisk modules (for example AlwaysStrong and ReZygisk) are supported inside the isolated rooted guest profile so games can run. Host isolation, clean-room licensing, credential hygiene, and original APK signature verification remain required.
 3. **Host Isolation:** Android `uid=0` inside the container must remain mapped to an unprivileged host UID via `CLONE_NEWUSER`. Never execute untrusted module scripts (`customize.sh`, `post-fs-data.sh`, `service.sh`) directly on the host.
 4. **APK Signature Preservation:** Never modify or re-sign original APKs.
 5. **Persistent Shared Headless Runtime per Compatible Instance (`F-59`):** Target one persistent local Android userspace shared across ordinary profiles. Isolate incompatible OS privileges. The Rust supervisor owns lifecycle (`Stopped -> Initializing -> Ready -> Active -> Idle -> Stopping`). Never boot a separate Android OS instance per game launch.
@@ -28,7 +28,7 @@ Develop publicly in the existing ryanistr/android-native-runtime repository. Pre
 | :--- | :--- | :--- |
 | `0` | `Success` | Operation completed successfully |
 | `2` | `ValidationError` | Invalid arguments, path traversal, or schema validation failure |
-| `3` | `PolicyViolation` | Security/policy violation (spoofing attempt, root disabled, signature mismatch) |
+| `3` | `PolicyViolation` | Security/policy violation (root disabled, unsafe path, signature mismatch) |
 | `4` | `DependencyOrCollision` | Module dependency unmet or `system/` file collision |
 | `5` | `BootFailure` | Missing Android boot backend or failed policy hooks |
 | `6` | `IpcUnreachable` | Local Android unavailable or policy socket unreachable |

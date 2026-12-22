@@ -14,8 +14,7 @@ pub use error::PackageError;
 pub use manager::{InstallResult, PackageManager, UpdateResult};
 pub use pms_sync::{sync_pms_library, PmsPackageEntry, PmsSyncReport, PmsSyncSource};
 pub use signature::{
-    ensure_signature_preservation_allowed, extract_apk_signature, reject_signature_mutation,
-    verify_matching_signature, ApkSignatureInfo,
+    extract_apk_signature, verify_matching_signature, ApkSignatureInfo,
 };
 pub use updates::{DecoupledUpdateEngine, UpdateDomain, UpdatePayload, UpdateReceipt};
 
@@ -186,7 +185,7 @@ mod tests {
         let err = parse_apk_bytes(&bad_zip).unwrap_err();
         assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
 
-        let sig_err = reject_signature_mutation().unwrap_err();
+        let sig_err = verify_matching_signature("aa", "bb", "test").unwrap_err();
         assert_eq!(sig_err.exit_code(), ExitCode::PolicyViolation);
     }
 

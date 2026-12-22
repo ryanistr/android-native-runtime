@@ -5,7 +5,6 @@ use application_storage::profile::ProfileError;
 use application_storage::snapshot::SnapshotError;
 use module_engine::error::ModuleError;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::PolicyError;
 use thiserror::Error;
 use translation_cache::TranslationCacheError;
 
@@ -33,8 +32,6 @@ pub enum PackageError {
     Snapshot(#[from] SnapshotError),
     #[error("translation cache error: {0}")]
     Cache(#[from] TranslationCacheError),
-    #[error("policy error: {0}")]
-    Policy(#[from] PolicyError),
     #[error("database error: {0}")]
     Db(#[from] DbError),
     #[error("SQLite error: {0}")]
@@ -47,7 +44,7 @@ impl PackageError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::Guest(_) => ExitCode::IpcUnreachable,
-            Self::PolicyViolation(_) | Self::Policy(_) => ExitCode::PolicyViolation,
+            Self::PolicyViolation(_) => ExitCode::PolicyViolation,
             Self::DependencyOrCollision(_) => ExitCode::DependencyOrCollision,
             Self::Module(m) => m.exit_code(),
             Self::Layout(LayoutError::InvalidIdentifier { exit_code, .. }) => *exit_code,

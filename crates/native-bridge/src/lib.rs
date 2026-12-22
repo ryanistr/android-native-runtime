@@ -15,8 +15,6 @@ pub use symbols::{AbiKind, MarshaledSymbol, SymbolDomain, SymbolRegistry, Symbol
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime_core::exit_codes::ExitCode;
-    use runtime_core::policy::PolicyAction;
 
     #[test]
     fn framework_compat_aligns_with_minimal_distribution() {
@@ -63,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn gms_compat_enforces_zero_spoofing_policy() {
+    fn gms_compat_oauth_flow_and_microg_state() {
         let mut gms = GmsCompatLayer::default();
         assert!(!gms.microg.signature_spoofing_enabled);
 
@@ -71,16 +69,5 @@ mod tests {
         assert!(matches!(gms.oauth, OAuthFlowState::AwaitingBrowserRedirect { .. }));
         gms.complete_oauth_flow();
         assert_eq!(gms.oauth, OAuthFlowState::TokenExchanged);
-
-        for forbidden in [
-            PolicyAction::IntegritySpoof,
-            PolicyAction::AttestationFabrication,
-            PolicyAction::AntiCheatBypass,
-            PolicyAction::DrmBypass,
-        ] {
-            let err = GmsCompatLayer::evaluate_policy_action(forbidden).unwrap_err();
-            assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
-        }
-        assert!(GmsCompatLayer::evaluate_policy_action(PolicyAction::AuthorizedDiagnostic).is_ok());
     }
 }

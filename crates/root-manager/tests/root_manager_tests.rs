@@ -6,8 +6,6 @@ use root_manager::diagnostics::{DetectionCategory, DiagnosticsEngine};
 use root_manager::policy_store::{RootDecision, RootPolicyStore};
 use root_manager::server::RootRpcServer;
 use root_manager::service::RootManagerService;
-use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::PolicyAction;
 use runtime_core::proto::{
     decode_line, encode_line, DiagReportRequest, DiagReportResponse, JsonRpcRequest,
     JsonRpcResponse, ProfileListRequest, ProfileListResponse, ProfileSwitchRequest,
@@ -277,25 +275,11 @@ fn test_safe_mode_blocks_root() {
 
 #[test]
 fn test_diagnostics_gms_tee_integrity_and_policy_gate() {
-    // AntiCheatPolicyGate must reject all spoofing / bypass actions with PolicyViolation
-    for forbidden in [
-        PolicyAction::IntegritySpoof,
-        PolicyAction::AttestationFabrication,
-        PolicyAction::AntiCheatBypass,
-        PolicyAction::DrmBypass,
-        PolicyAction::SignatureModification,
-    ] {
-        let err = DiagnosticsEngine::evaluate_policy_action(forbidden).unwrap_err();
-        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
-    }
-    DiagnosticsEngine::evaluate_policy_action(PolicyAction::AuthorizedDiagnostic).unwrap();
-
     // Unprovisioned GMS + unrooted
     let unprov = DiagnosticsEngine::generate_report("default", false, None).unwrap();
     assert!(!unprov.gms.play_services_present);
     assert!(unprov.gms.shared_across_apps);
     assert!(unprov.gms.zero_proprietary_binaries_in_repo);
-    assert!(unprov.gms.zero_spoofing);
     assert_eq!(unprov.gms.components.len(), 6);
     assert!(!unprov.integrity.meets_basic_integrity);
     assert!(!unprov.integrity.meets_strong_integrity);
@@ -331,7 +315,7 @@ fn test_diagnostics_gms_tee_integrity_and_policy_gate() {
         .indicators
         .iter()
         .any(|i| i.category == DetectionCategory::RootIndicator && i.detected));
-    assert!(!prov_rooted.anti_cheat_blockers.is_empty());
+    assert!(prov_rooted.integrity_fixes_allowed);
 }
 
 #[test]

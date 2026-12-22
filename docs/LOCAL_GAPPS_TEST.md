@@ -44,4 +44,5 @@ The dry-run boot plan emitted by `anr --json runtime plan` enforces:
 - **ARM64 native bridge still required for Honkai: Star Rail (HSR):** Stock LineageOS 20.0 x86_64 ships with `ro.dalvik.vm.native.bridge=0`. Without a real ARM64 native bridge (`libndk_translation` or `libhoudini` properly configured), ARM64-only games such as HSR cannot execute.
 - **Live Wayland presenter in progress:** The host Wayland presentation layer is still under active development. Do not expect interactive game frames yet.
 - **Interactive Play Store login only:** Google Play Store / account login must be performed interactively by the user inside the Android app UI. Zero credentials, tokens, or passwords are stored in scripts, configs, or documentation.
-- **Clean-room policy:** No anti-cheat bypass, DRM bypass, Play Integrity spoofing, or APK re-signing is permitted (`ExitCode::PolicyViolation = 3`).
+- **Clean-room policy:** Guest integrity compatibility modules (Play Integrity fixes, Magisk/Zygisk) are supported in the isolated rooted profile. APK re-signing remains prohibited, and no proprietary GApps binaries are committed.
+- **Local GMS staging:** `scripts/stage_anr_image.py --allow-external-gms` permits a locally obtained GApps image for compatibility testing only. The resulting images, APKs and credentials stay out of Git and are never redistributed.

@@ -249,10 +249,9 @@ fn runtime_config_root_profiles_modules_and_recovery() {
     assert_eq!(res.decision, RootDecision::Allow);
     assert!(!state.audit_logs.is_empty());
 
-    // F-55: diagnostics report enforces zero spoofing
+    // F-55: diagnostics report permits guest integrity compatibility modules
     let diag = state.diag_report.as_ref().unwrap();
-    assert!(diag.policy_gate_enforced);
-    assert!(diag.gms.zero_spoofing);
+    assert!(diag.integrity_fixes_allowed);
 }
 
 #[test]

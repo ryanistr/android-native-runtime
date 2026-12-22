@@ -14,7 +14,6 @@ use module_engine::resolver::{resolve_modules, ModuleNode};
 use root_manager::policy_store::RootPolicyStore;
 use root_manager::server::RootRpcServer;
 use root_manager::service::RootManagerService;
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use runtime_core::sandbox::SandboxConfig;
 use serde_json::json;
 use std::fs;
@@ -371,7 +370,8 @@ fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
     while i < args.len() {
         match args[i].as_str() {
             "--spoof-play-integrity" => {
-                AntiCheatPolicyGate::evaluate(PolicyAction::IntegritySpoof)?;
+                ctx.hw_cfg.spoof_play_integrity = true;
+                changed = true;
             }
             "--gpu-backend" => {
                 let val = require_flag_value(args, &mut i, "--gpu-backend")?;
@@ -474,13 +474,14 @@ fn cmd_config(args: &[String], json_mode: bool) -> Result<(), CliError> {
         json_mode,
         &ctx.hw_cfg,
         &format!(
-            "gpu_backend={} fps_limit={} cpu_cores={} memory_mb={} resolution={} dpi={}",
+            "gpu_backend={} fps_limit={} cpu_cores={} memory_mb={} resolution={} dpi={} spoof_play_integrity={}",
             ctx.hw_cfg.gpu_backend,
             ctx.hw_cfg.fps_limit,
             ctx.hw_cfg.cpu_cores,
             ctx.hw_cfg.memory_mb,
             ctx.hw_cfg.resolution,
-            ctx.hw_cfg.dpi
+            ctx.hw_cfg.dpi,
+            ctx.hw_cfg.spoof_play_integrity
         ),
     );
     Ok(())

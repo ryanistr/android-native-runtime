@@ -2,7 +2,8 @@ use anr_su::client::SuClient;
 use anr_su::error::AnrSuError;
 use runtime_core::exit_codes::ExitCode;
 use runtime_core::proto::SuAuthorizeRequest;
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process;
 
 struct CliArgs {
@@ -169,7 +170,21 @@ fn run() -> Result<i32, AnrSuError> {
         return Err(AnrSuError::PolicyDenied(auth.reason));
     }
 
-    Err(AnrSuError::PolicyDenied("Android guest execution is unavailable. Host commands are disabled.".into()))
+    if Path::new("/system/bin/init").exists() && Path::new("/dev/anr/rootsvc.sock").exists() {
+        let command = if cli.command == "/bin/sh" && !Path::new("/bin/sh").exists() {
+            "/system/bin/sh"
+        } else {
+            cli.command.as_str()
+        };
+        let mut cmd = process::Command::new(command);
+        cmd.args(&cli.args);
+        let err = cmd.exec();
+        return Err(AnrSuError::ExecFailed(format!(
+            "exec '{command}' failed: {err}"
+        )));
+    }
+
+    Err(AnrSuError::PolicyDenied("Host command dispatch is disabled; root commands run only inside the Android guest.".into()))
 }
 
 fn main() {

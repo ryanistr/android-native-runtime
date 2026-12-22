@@ -9,7 +9,6 @@ use module_engine::error::ModuleError;
 use package_manager::PackageError;
 use root_manager::error::RootManagerError;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::PolicyError;
 use thiserror::Error;
 use translation_cache::TranslationCacheError;
 
@@ -39,8 +38,6 @@ pub enum CliError {
     Snapshot(#[from] SnapshotError),
     #[error("app storage error: {0}")]
     AppStorage(#[from] AppStorageError),
-    #[error("policy error: {0}")]
-    Policy(#[from] PolicyError),
     #[error("root manager error: {0}")]
     RootManager(#[from] RootManagerError),
     #[error("module error: {0}")]
@@ -61,7 +58,7 @@ impl CliError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::Validation(_) => ExitCode::ValidationError,
-            Self::PolicyViolation(_) | Self::Policy(_) => ExitCode::PolicyViolation,
+            Self::PolicyViolation(_) => ExitCode::PolicyViolation,
             Self::BootFailure(_) => ExitCode::BootFailure,
             Self::IpcUnreachable(_) => ExitCode::IpcUnreachable,
             Self::Layout(LayoutError::InvalidIdentifier { exit_code, .. }) => *exit_code,

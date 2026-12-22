@@ -8,7 +8,6 @@ use application_storage::db::StateDb;
 use application_storage::layout::StorageLayout;
 use application_storage::profile::ProfileManager;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use runtime_core::proto::{
     DiagReportRequest, JsonRpcRequest, JsonRpcResponse, ProfileListResponse, ProfileSummary,
     ProfileSwitchRequest, ProfileSwitchResponse, RpcMethod, RuntimeStatusRequest,
@@ -121,8 +120,6 @@ impl RootManagerService {
         &self,
         req: &SuAuthorizeRequest,
     ) -> Result<SuAuthorizeResponse, RootManagerError> {
-        AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedRootOp)?;
-
         let cfg = self.config()?;
         if cfg.safe_mode {
             let reason = "safe mode is active; root access disabled".to_string();

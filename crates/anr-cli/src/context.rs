@@ -17,6 +17,8 @@ pub struct RuntimeHardwareConfig {
     pub memory_mb: u32,
     pub resolution: String,
     pub dpi: u32,
+    #[serde(default)]
+    pub spoof_play_integrity: bool,
 }
 
 impl Default for RuntimeHardwareConfig {
@@ -28,6 +30,7 @@ impl Default for RuntimeHardwareConfig {
             memory_mb: 8192,
             resolution: "1920x1080".to_string(),
             dpi: 320,
+            spoof_play_integrity: true,
         }
     }
 }

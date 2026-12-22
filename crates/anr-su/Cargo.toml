@@ -14,6 +14,10 @@ path = "src/bin/anr_su.rs"
 name = "rootsvc"
 path = "src/bin/rootsvc.rs"
 
+[[bin]]
+name = "anr-modules"
+path = "src/bin/anr_modules.rs"
+
 [dependencies]
 runtime-core = { path = "../runtime-core" }
 serde.workspace = true

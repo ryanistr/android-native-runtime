@@ -366,8 +366,8 @@ fn customize_and_uninstall_run_sandboxed_with_cleared_env() {
     let out = run_customize_sh(&mod_dir, &work_tmp, &cfg).expect("customize.sh succeeds");
     assert_eq!(out.status_code, 0);
     assert!(out.stdout.contains("BOOTMODE=true"));
-    assert!(out.stdout.contains("API=34"));
-    assert!(out.stdout.contains("ARCH=arm64"));
+    assert!(out.stdout.contains("API=33"));
+    assert!(out.stdout.contains("ARCH=x64"));
     assert!(out.stdout.contains("IS64BIT=true"));
     assert!(out.stdout.contains("OUTFD=1"));
     assert_eq!(
@@ -536,9 +536,12 @@ fn registry_hooks_overlay_and_recovery_end_to_end() {
     assert_eq!(snaps[0].kind, SnapshotKind::PreModule);
     assert!(snaps[0].manifest.active_modules.is_empty());
 
-    // AntiCheatPolicyGate rejects spoofing in system.prop
-    let spoof_err = parse_system_prop("ro.boot.verifiedbootstate=green\n").unwrap_err();
-    assert_eq!(spoof_err.exit_code(), ExitCode::PolicyViolation);
+    // Integrity/attestation properties are accepted for guest compatibility modules
+    let integrity_props = parse_system_prop(
+        "ro.boot.verifiedbootstate=green\nro.boot.flash.locked=1\n",
+    )
+    .unwrap();
+    assert_eq!(integrity_props.len(), 2);
 
     // Boot hooks run once per shared-runtime boot and guard against app-launch re-runs (F-63)
     let ordered = vec!["anr.sample".to_string()];

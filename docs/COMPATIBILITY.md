@@ -12,7 +12,7 @@ No legitimate game package was inspected in this review. For a specific official
 
 ## 3. Authentication and integrity
 
-Distinguish service presence, account login, licensing, actual integrity decisions and anti-cheat failures. No official verdict was collected. Respect unsupported configurations and continue with open-source workloads when blocked.
+Distinguish service presence, account login, licensing, actual integrity decisions and anti-cheat failures. No official verdict was collected. Rooted profiles can address integrity and anti-cheat blockers with guest Magisk/Zygisk modules (for example AlwaysStrong and ReZygisk); record the module set and measured verdict for every result. The measured module runtime injects Zygisk into both zygotes and TEESimulator attests GMS DroidGuard, but no official Play Integrity verdict or game compatibility pass exists yet.
 
 ## 4. Historical APK import and synthetic translation test (F-Droid, DevBox VM)
 

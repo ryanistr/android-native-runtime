@@ -55,9 +55,10 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     assert_eq!(dis_val["scope"], "host_policy");
     assert!(dis_val["android_root"]["active"].is_null());
 
-    // ExitCode::PolicyViolation = 3 on --spoof-play-integrity
-    let (code, _, _) = h.run_anr_json(&["runtime", "config", "--spoof-play-integrity"]);
-    assert_eq!(code, 3);
+    // Play Integrity spoofing is permitted for guest game compatibility
+    let (code, spoof_val, _) = h.run_anr_json(&["runtime", "config", "--spoof-play-integrity"]);
+    assert_eq!(code, 0);
+    assert_eq!(spoof_val["spoof_play_integrity"], true);
 
     // Runtime config updates hardware settings
     let (code, cfg_val, _) = h.run_anr_json(&[
@@ -199,7 +200,7 @@ fn cli_contracts_all_subcommands_and_exit_codes() {
     // Diag & Bench subcommands
     let (code, diag_val, _) = h.run_anr_json(&["diag"]);
     assert_eq!(code, 0);
-    assert_eq!(diag_val["policy_gate_enforced"], true);
+    assert_eq!(diag_val["integrity_fixes_allowed"], true);
     assert!(diag_val["android_runtime"]["headless"].is_null());
     assert!(diag_val["android_runtime"]["art"].is_null());
     assert_eq!(diag_val["android_runtime"]["available"], false);

@@ -1,7 +1,6 @@
 use crate::error::PackageError;
 use crate::apk::apk_limits;
 use module_engine::zip_extract::validate_zip_bytes;
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use tempfile::TempDir;
@@ -14,23 +13,9 @@ pub struct ApkSignatureInfo {
     pub verified: bool,
 }
 
-/// Enforces `AntiCheatPolicyGate` to ensure original APK signatures are preserved
-/// and never mutated or re-signed.
-pub fn ensure_signature_preservation_allowed() -> Result<(), PackageError> {
-    AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedRootOp)?;
-    Ok(())
-}
-
-/// Explicitly rejects any attempt to mutate or re-sign an APK signature (`ExitCode::PolicyViolation = 3`).
-pub fn reject_signature_mutation() -> Result<(), PackageError> {
-    AntiCheatPolicyGate::evaluate(PolicyAction::SignatureModification)?;
-    Ok(())
-}
-
 /// Verify the exact bytes against Android API 24+ signing rules. This checks
 /// signer continuity, not whether the first signer is the official publisher.
 pub fn extract_apk_signature(apk_bytes: &[u8]) -> Result<ApkSignatureInfo, PackageError> {
-    ensure_signature_preservation_allowed()?;
     validate_zip_bytes(apk_bytes, &apk_limits())?;
     let tmp = TempDir::new()?;
     let path = tmp.path().join("input.apk");

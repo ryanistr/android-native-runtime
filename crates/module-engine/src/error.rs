@@ -5,7 +5,6 @@ use application_storage::snapshot::SnapshotError;
 use runtime_core::exit_codes::ExitCode;
 use runtime_core::lifecycle::LifecycleError;
 use runtime_core::overlayfs::OverlayError;
-use runtime_core::policy::PolicyError;
 use runtime_core::sandbox::SandboxError;
 use thiserror::Error;
 
@@ -48,9 +47,6 @@ pub enum ModuleError {
     #[error("sandbox error: {0}")]
     Sandbox(#[from] SandboxError),
 
-    #[error("policy error: {0}")]
-    Policy(#[from] PolicyError),
-
     #[error("lifecycle error: {0}")]
     Lifecycle(#[from] LifecycleError),
 
@@ -77,7 +73,6 @@ impl ModuleError {
                 OverlayError::Io(_) | OverlayError::CommandFailed(_) => ExitCode::BootFailure,
             },
             Self::Sandbox(_) => ExitCode::BootFailure,
-            Self::Policy(e) => e.exit_code(),
             Self::Lifecycle(e) => match e {
                 LifecycleError::BootFailure { exit_code, .. } => *exit_code,
                 LifecycleError::InvalidTransition { .. } => ExitCode::BootFailure,

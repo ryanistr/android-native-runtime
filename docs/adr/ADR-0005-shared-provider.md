@@ -8,4 +8,4 @@ Keep the Rust workspace independent and communicate through documented external 
 
 Fallback for comparative testing is a supported Android x86-64 virtual device with explicit graphics and ABI limitations. AOSP is the platform reference. A full custom image, a new translator and stripping system components all come after baseline measurement. Neither FEX nor Box64 supplies ARM64 guest execution on x86-64. QEMU user mode alone lacks Android's managed-runtime integration. No production ARM64 provider has been selected.
 
-Reject a provider if it requires weakening host protections, unlicensed binaries, or integrity spoofing. Report unsupported workloads and retain a working unrooted path.
+Reject a provider if it requires weakening host protections or unlicensed binaries. Guest-scoped integrity compatibility modules are handled inside the isolated rooted profile (see AGENTS.md). Report unsupported workloads and retain a working unrooted path.

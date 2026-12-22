@@ -1,5 +1,4 @@
 use crate::error::RootManagerError;
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction};
 use runtime_core::proto::DiagReportResponse;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -27,7 +26,6 @@ pub struct GmsProvisioningReport {
     pub webview_present: bool,
     pub shared_across_apps: bool,
     pub zero_proprietary_binaries_in_repo: bool,
-    pub zero_spoofing: bool,
     pub auth_state: String,
 }
 
@@ -72,8 +70,8 @@ pub struct DiagnosticsReport {
     pub gms: GmsProvisioningReport,
     pub integrity: IntegrityVerdict,
     pub indicators: Vec<DetectionIndicator>,
-    pub anti_cheat_blockers: Vec<String>,
-    pub policy_gate_enforced: bool,
+    pub compatibility_blockers: Vec<String>,
+    pub integrity_fixes_allowed: bool,
     pub notes: Vec<String>,
 }
 
@@ -91,18 +89,11 @@ impl DiagnosticsReport {
     }
 }
 
-/// Diagnostics engine enforcing [`AntiCheatPolicyGate`] (F-44) and probing GMS, TEE,
-/// Play Integrity, root/emulator indicators, and anti-cheat blockers.
+/// Diagnostics engine probing GMS, TEE, Play Integrity, root/emulator indicators,
+/// and guest compatibility module status.
 pub struct DiagnosticsEngine;
 
 impl DiagnosticsEngine {
-    /// Evaluates a [`PolicyAction`] through [`AntiCheatPolicyGate`].
-    /// Strictly rejects spoofing, attestation fabrication, and anti-cheat/DRM bypass (`ExitCode::PolicyViolation`).
-    pub fn evaluate_policy_action(action: PolicyAction) -> Result<(), RootManagerError> {
-        AntiCheatPolicyGate::evaluate(action)?;
-        Ok(())
-    }
-
     /// Probes external GMS provisioning directory (if configured) without committing or fabricating proprietary binaries.
     pub fn probe_gms(external_gms_dir: Option<&Path>) -> GmsProvisioningReport {
         let specs = [
@@ -182,7 +173,6 @@ impl DiagnosticsEngine {
             webview_present,
             shared_across_apps: true,
             zero_proprietary_binaries_in_repo: true,
-            zero_spoofing: true,
             auth_state,
         }
     }
@@ -203,17 +193,16 @@ impl DiagnosticsEngine {
         root_enabled: bool,
         external_gms_dir: Option<&Path>,
     ) -> Result<DiagnosticsReport, RootManagerError> {
-        Self::evaluate_policy_action(PolicyAction::AuthorizedDiagnostic)?;
-
         let gms = Self::probe_gms(external_gms_dir);
         let (tee_available, strongbox_available) = Self::probe_tee_and_strongbox();
 
         let binder_present = Path::new("/dev/binder").exists() || Path::new("/dev/binderfs").exists();
 
-        // Honest Play Integrity assessment (zero spoofing):
+        // Baseline Play Integrity assessment without integrity-fix modules:
         // - MEETS_BASIC_INTEGRITY: requires unrooted profile + Play Services + DroidGuard
         // - MEETS_DEVICE_INTEGRITY: requires certified device + unrooted + hardware/verified boot
         // - MEETS_STRONG_INTEGRITY: requires hardware-backed TEE/StrongBox key attestation
+        // Rooted profiles can satisfy these checks with guest Magisk/Zygisk integrity modules.
         let meets_basic_integrity =
             !root_enabled && gms.play_services_present && gms.droidguard_present;
         let meets_device_integrity = false;
@@ -291,37 +280,33 @@ impl DiagnosticsEngine {
             },
         ];
 
-        let mut anti_cheat_blockers = Vec::new();
-        if root_enabled {
-            anti_cheat_blockers.push(
-                "Root-sensitive anti-cheat and SafetyNet/Play Integrity checks will block rooted profiles."
+        let mut compatibility_blockers = Vec::new();
+        if !root_enabled {
+            compatibility_blockers.push(
+                "Rooted profile required to run Magisk/Zygisk Play Integrity fix modules (e.g., AlwaysStrong, ReZygisk)."
                     .to_string(),
             );
         }
-        if !tee_available {
-            anti_cheat_blockers.push(
-                "Games requiring MEETS_DEVICE_INTEGRITY or MEETS_STRONG_INTEGRITY (hardware attestation) are blocked."
+        if root_enabled && !tee_available {
+            compatibility_blockers.push(
+                "Host lacks a hardware TEE; strong-integrity support requires a guest TEE-emulation module such as AlwaysStrong."
                     .to_string(),
             );
         }
-        anti_cheat_blockers.push(
-            "Kernel-mode Windows/Android anti-cheat drivers cannot load inside unprivileged userns/seccomp boundary."
-                .to_string(),
-        );
 
         indicators.push(DetectionIndicator {
             category: DetectionCategory::AntiCheatBlocker,
-            indicator: "kernel_anticheat_blocked".to_string(),
-            detected: true,
-            severity: "high".to_string(),
-            detail: "AntiCheatPolicyGate strictly prohibits spoofing or anti-cheat/DRM bypass."
+            indicator: "guest_integrity_compat_supported".to_string(),
+            detected: false,
+            severity: "info".to_string(),
+            detail: "Play Integrity fixes and anti-cheat/DRM compatibility modules are supported in the isolated rooted guest profile."
                 .to_string(),
         });
 
         let mut notes = vec![
             format!("profile={profile_id}"),
             format!("gms_auth_state={}", gms.auth_state),
-            "AntiCheatPolicyGate active: zero spoofing, zero proprietary GMS binaries in repo."
+            "Integrity compatibility policy: Play Integrity fixes and anti-cheat/DRM compatibility modules are permitted in the isolated rooted guest; host isolation and clean-room rules remain in force."
                 .to_string(),
         ];
         notes.extend(integrity_notes);
@@ -332,8 +317,8 @@ impl DiagnosticsEngine {
             gms,
             integrity,
             indicators,
-            anti_cheat_blockers,
-            policy_gate_enforced: true,
+            compatibility_blockers,
+            integrity_fixes_allowed: true,
             notes,
         })
     }

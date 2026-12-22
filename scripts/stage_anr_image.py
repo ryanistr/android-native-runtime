@@ -402,7 +402,7 @@ def proprietary_components(root_system):
     return found
 
 
-def validate_staged(out_root):
+def validate_staged(out_root, allow_external_gms=False):
     system_root = out_root / "system"
     root_system = system_root / "system"
     root_vendor = out_root / "vendor"
@@ -417,7 +417,10 @@ def validate_staged(out_root):
         (root_system / "bin/anr-root", "file", "system/bin/anr-root"),
         (root_system / "bin/anr-su", "file", "system/bin/anr-su"),
         (root_system / "bin/anr-allocator", "file", "system/bin/anr-allocator"),
+        (root_system / "bin/anr-modules", "file", "system/bin/anr-modules"),
         (root_system / "etc/init/anr-root.rc", "file", "system/etc/init/anr-root.rc"),
+        (root_system / "etc/init/anr-modules.rc", "file",
+         "system/etc/init/anr-modules.rc"),
         (root_system / "etc/init/anr-allocator.rc", "file",
          "system/etc/init/anr-allocator.rc"),
         (root_system / "etc/ueventd.rc", "file", "system/etc/ueventd.rc"),
@@ -447,8 +450,10 @@ def validate_staged(out_root):
         if "ro.hardware.gralloc=minigbm_gbm_mesa" not in (
                 root_vendor / "waydroid.prop").read_text():
             errors.append("vendor/waydroid.prop lacks host graphics overrides")
-        for component in proprietary_components(root_system):
-            errors.append(f"proprietary GMS component found: {component}")
+        gms_components = proprietary_components(root_system)
+        if gms_components and not allow_external_gms:
+            for component in gms_components:
+                errors.append(f"proprietary GMS component found: {component}")
     config_root = out_root / "config"
     for part, marker in (
         ("system", "/system/ u:object_r:rootfs:s0"),
@@ -509,9 +514,13 @@ def stage(args):
             Path(args.anr_su).resolve(), "file", "anr-su binary"),
         "anr_allocator": require_input(
             Path(args.anr_allocator).resolve(), "file", "anr-allocator binary"),
+        "anr_modules": require_input(
+            Path(args.anr_modules).resolve(), "file", "anr-modules binary"),
     }
     rc_root = require_input(
         REPO_ROOT / "crates/anr-su/anr-root.rc", "file", "root init rc")
+    rc_modules = require_input(
+        REPO_ROOT / "crates/anr-su/anr-modules.rc", "file", "module runtime init rc")
     rc_allocator = require_input(
         REPO_ROOT / "crates/graphics-bridge/allocator/anr-allocator.rc",
         "file", "allocator init rc")
@@ -542,9 +551,10 @@ def stage(args):
             raise SystemExit("base system extraction did not yield build.prop")
         if not (root_vendor / "odm/etc/build.prop").is_file():
             raise SystemExit("base vendor extraction did not yield odm props")
-        for component in proprietary_components(root_system):
+        gms_components = proprietary_components(root_system)
+        if gms_components and not args.allow_external_gms:
             raise SystemExit(
-                f"base image contains proprietary GMS component: {component}")
+                f"base image contains proprietary GMS component: {gms_components[0]}")
 
         rewrite_props(root_system / "etc/ueventd.rc", patch_ueventd)
         rewrite_props(root_system / "build.prop", patch_system_build_prop)
@@ -560,14 +570,17 @@ def stage(args):
                       root_system / "bin/anr-su", 0o755, 0, 2000)
         install_asset(binaries["anr_allocator"],
                       root_system / "bin/anr-allocator", 0o755, 0, 2000)
+        install_asset(binaries["anr_modules"],
+                      root_system / "bin/anr-modules", 0o755, 0, 2000)
         install_asset(rc_root, root_system / "etc/init/anr-root.rc", 0o644)
+        install_asset(rc_modules, root_system / "etc/init/anr-modules.rc", 0o644)
         install_asset(rc_allocator,
                       root_system / "etc/init/anr-allocator.rc", 0o644)
         install_asset(xml_allocator,
                       root_vendor / "etc/vintf/manifest/anr-allocator.xml",
                       0o644)
 
-        validate_staged(tree)
+        validate_staged(tree, allow_external_gms=args.allow_external_gms)
         normalize_timestamps(tree / "system")
         normalize_timestamps(tree / "vendor")
 
@@ -602,6 +615,7 @@ def stage(args):
                 str(rel): sha256_file(REPO_ROOT / rel)
                 for rel in (
                     "crates/anr-su/anr-root.rc",
+                    "crates/anr-su/anr-modules.rc",
                     "crates/graphics-bridge/allocator/anr-allocator.rc",
                     "crates/graphics-bridge/allocator/anr-allocator.xml",
                 )
@@ -610,13 +624,18 @@ def stage(args):
                 "profile": "minimal" if args.trim else "none",
                 "removed": trimmed,
             },
+            "external_gms": {
+                "allowed_for_local_testing": bool(args.allow_external_gms),
+                "components": proprietary_components(
+                    tree / "system" / "system"),
+            },
             "transformations": [
                 "system/system/etc/ueventd.rc: uevent_socket_rcvbuf_size 16M -> 1M",
                 "system/system/build.prop: target ABI, native bridge and ro.anr.headless=1 properties",
                 "vendor/odm/etc/build.prop: ABI lists include arm64-v8a",
                 "vendor/waydroid.prop: host graphics and session overrides",
                 "native bridge overlay merged from caller-supplied directory",
-                "embedded root/allocator binaries and init/VINTF assets installed",
+                "embedded root/allocator/module-runtime binaries and init/VINTF assets installed",
                 ("F-60 minimal trim: removed %d stock/wallpaper/telephony/boot-animation paths"
                  % len(trimmed)) if args.trim else
                 "extra trimming: none (ADR-0008 requires module audit and live validation)",
@@ -657,6 +676,11 @@ def main():
                         help="x86_64-linux-android anr-su binary")
     parser.add_argument("--anr-allocator", required=True,
                         help="x86_64-linux-android anr-allocator binary")
+    parser.add_argument("--anr-modules", required=True,
+                        help="x86_64-linux-android anr-modules binary")
+    parser.add_argument("--allow-external-gms", action="store_true",
+                        help="local testing only: keep externally provisioned GMS "
+                             "packages in the staged tree (never committed or redistributed)")
     parser.add_argument("--trim", action="store_true",
                         help="apply the conservative F-60 minimal trim profile; "
                              "requires live validation of the resulting image")

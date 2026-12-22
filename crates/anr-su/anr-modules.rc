@@ -1,0 +1,21 @@
+# Guest Magisk-compatible module runtime. Runs only inside the ANR Android guest.
+service anr-modules-pfs /system/bin/anr-modules post-fs-data
+    class core
+    user root
+    group root
+    oneshot
+    disabled
+
+on post-fs-data
+    start anr-modules-pfs
+    wait /dev/anr-pfs-done 120
+
+service anr-modules-service /system/bin/anr-modules service
+    class late_start
+    user root
+    group root
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start anr-modules-service

@@ -1,5 +1,4 @@
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::policy::PolicyError;
 use runtime_core::proto::ProtoError;
 use runtime_core::sandbox::SandboxError;
 use thiserror::Error;
@@ -15,9 +14,6 @@ pub enum AnrSuError {
 
     #[error("policy denied: {0}")]
     PolicyDenied(String),
-
-    #[error("policy gate error: {0}")]
-    Policy(#[from] PolicyError),
 
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
@@ -44,7 +40,6 @@ impl AnrSuError {
         match self {
             Self::Ipc(_) | Self::IpcMessage(_) => ExitCode::IpcUnreachable,
             Self::PolicyDenied(_) => ExitCode::PolicyViolation,
-            Self::Policy(e) => e.exit_code(),
             Self::InvalidArgs(_) | Self::Proto(_) => ExitCode::ValidationError,
             Self::RpcError { code, .. } => {
                 if *code == -32000 - ExitCode::PolicyViolation.as_i32() {

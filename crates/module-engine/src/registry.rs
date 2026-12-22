@@ -1,4 +1,4 @@
-use crate::customize::{run_customize_sh, run_uninstall_sh, CustomizeConfig};
+use crate::customize::{declares_skipunzip, run_customize_sh, run_uninstall_sh, CustomizeConfig};
 use crate::error::ModuleError;
 use crate::module_prop::{validate_module_id, ModuleProp, ModuleStructure};
 use crate::resolver::{resolve_modules, ModuleNode};
@@ -290,7 +290,41 @@ impl ModuleRegistry {
         // 6. Execute customize.sh inside sandbox if present, then re-validate structure & collisions.
         if structure.has_customize_sh {
             let tmp_dir = TempDir::new_in(&stage_parent)?;
-            if let Err(err) = run_customize_sh(&target_dir, tmp_dir.path(), customize_cfg) {
+            // Magisk semantics: SKIPUNZIP=1 leaves only module.prop and customize.sh
+            // in $MODPATH; the script extracts whatever else it needs from $ZIPFILE.
+            if declares_skipunzip(&target_dir) {
+                for entry in fs::read_dir(&target_dir)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if name != "module.prop" && name != "customize.sh" {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            fs::remove_dir_all(&path)?;
+                        } else {
+                            fs::remove_file(&path)?;
+                        }
+                    }
+                }
+            }
+            if target_dir.join("module.prop").is_file() {
+                fs::copy(target_dir.join("module.prop"), tmp_dir.path().join("module.prop"))?;
+            }
+            let mut cfg = customize_cfg.clone();
+            cfg.zipfile = Some(zip_path.to_path_buf());
+            cfg.guest_data_dir = Some(layout.profile_dir(profile_id)?.join("android-rooted"));
+            let guest_data = cfg.guest_data_dir.as_ref().unwrap();
+            for rel in [
+                "adb/modules",
+                "adb/modules_update",
+                "adb/post-fs-data.d",
+                "adb/post-mount.d",
+                "adb/service.d",
+                "adb/magisk",
+                "adb/tricky_store",
+            ] {
+                fs::create_dir_all(guest_data.join(rel))?;
+            }
+            if let Err(err) = run_customize_sh(&target_dir, tmp_dir.path(), &cfg) {
                 restore_backup(&target_dir);
                 return Err(err);
             }

@@ -1,4 +1,3 @@
-use runtime_core::policy::{AntiCheatPolicyGate, PolicyAction, PolicyError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,14 +39,12 @@ impl Default for MicroGCompatState {
             gmscore_provisioned: false,
             gsf_provisioned: false,
             play_store_provisioned: false,
-            // Strictly false: F-44 prohibits spoofing.
             signature_spoofing_enabled: false,
         }
     }
 }
 
 /// Google Services / MicroG / WebView / OAuth compatibility state (`F-09`).
-/// Strictly enforces `AntiCheatPolicyGate` with zero spoofing or attestation fabrication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GmsCompatLayer {
     pub webview: WebViewCompatState,
@@ -66,10 +63,6 @@ impl Default for GmsCompatLayer {
 }
 
 impl GmsCompatLayer {
-    pub fn evaluate_policy_action(action: PolicyAction) -> Result<(), PolicyError> {
-        AntiCheatPolicyGate::evaluate(action)
-    }
-
     pub fn begin_oauth_flow(&mut self, redirect_uri: impl Into<String>) {
         self.oauth = OAuthFlowState::AwaitingBrowserRedirect {
             redirect_uri: redirect_uri.into(),

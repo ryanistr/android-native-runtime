@@ -1,6 +1,6 @@
 use crate::apk::{parse_app_bundle, NativeLibEntry, ParsedAppBundle};
 use crate::error::PackageError;
-use crate::signature::{ensure_signature_preservation_allowed, verify_matching_signature};
+use crate::signature::verify_matching_signature;
 use application_storage::app_storage::{AppRecord, AppStorageStore};
 use application_storage::db::StateDb;
 use application_storage::layout::{validate_safe_segment, StorageLayout};
@@ -52,7 +52,6 @@ impl PackageManager {
         apk_paths: &[&Path],
     ) -> Result<InstallResult, PackageError> {
         validate_safe_segment(profile_id, "profile_id")?;
-        ensure_signature_preservation_allowed()?;
 
         let staged = StagedPackage::prepare(layout, apk_paths)?;
         let bundle = parse_app_bundle(
@@ -114,7 +113,6 @@ impl PackageManager {
         apk_paths: &[&Path],
     ) -> Result<UpdateResult, PackageError> {
         validate_safe_segment(profile_id, "profile_id")?;
-        ensure_signature_preservation_allowed()?;
 
         let staged = StagedPackage::prepare(layout, apk_paths)?;
         let bundle = parse_app_bundle(

@@ -3,9 +3,8 @@ use super::{
     ModuleStructure, RootPolicyStore,
 };
 use application_storage::images;
-use runtime_core::guest::{self, Provision, Status};
+use runtime_core::guest::{self, GuestModules, Provision, Status};
 use serde_json::json;
-use std::path::{Path, PathBuf};
 use std::{
     fs::{self, File},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -17,71 +16,37 @@ fn boot(error: impl std::fmt::Display) -> CliError {
     CliError::BootFailure(error.to_string())
 }
 
-fn data_target(path: &Path) -> Result<String, CliError> {
-    let name = path.to_str().ok_or_else(|| boot("Invalid module path"))?;
-    if !(name.starts_with("media/audio/") || name.starts_with("fonts/"))
-        || !name.split('/').all(|part| {
-            !part.is_empty()
-                && !part.starts_with('.')
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-    {
-        return Err(boot(format!("Unsupported guest module target: {name}")));
-    }
-    Ok(format!("/system/{name}"))
-}
-
-fn overlays(
-    ctx: &CliContext,
-    profile: &str,
-    system: &Path,
-) -> Result<Vec<(PathBuf, String)>, CliError> {
+fn guest_modules(ctx: &CliContext, profile: &str) -> Result<GuestModules, CliError> {
     let mut nodes = Vec::new();
-    let mut mounts = Vec::new();
+    let mut by_id = std::collections::BTreeMap::new();
     for module in ModuleRegistry::new()
         .list_modules(&ctx.db, profile)?
         .into_iter()
         .filter(|m| m.enabled)
     {
         let dir = ModuleRegistry::profile_module_dir(&ctx.layout, profile, &module.id)?;
-        if dir.canonicalize()? != dir || dir.join("system").canonicalize()? != dir.join("system") {
+        if dir.canonicalize()? != dir {
             return Err(boot("Invalid guest module directory"));
         }
-        let files = ModuleStructure::inspect(&dir)?;
-        if files.has_customize_sh
-            || files.has_post_fs_data_sh
-            || files.has_service_sh
-            || files.has_system_prop
-            || files.has_uninstall_sh
-            || files.is_removed
-            || files.is_disabled
-            || files.system_files.is_empty()
-        {
-            return Err(boot(format!(
-                "{} is not an enabled data-only overlay",
-                module.id
-            )));
-        }
-        for path in &files.system_files {
-            let target = data_target(path)?;
-            let original = system.join(&target[1..]);
-            if !original.is_file() || original.canonicalize()? != original {
-                return Err(boot(format!("Missing regular guest target {target}")));
-            }
-            mounts.push((dir.join("system").join(path), target));
+        let structure = ModuleStructure::inspect(&dir)?;
+        if structure.is_removed || structure.is_disabled {
+            continue;
         }
         nodes.push(ModuleNode {
-            id: module.id,
+            id: module.id.clone(),
             dependencies: module.dependencies,
             conflicts: module.conflicts,
             enabled: true,
-            system_files: files.system_files,
+            system_files: structure.system_files,
         });
+        by_id.insert(module.id, dir);
     }
-    resolve_modules(&nodes)?;
-    Ok(mounts)
+    let ordered = resolve_modules(&nodes)?;
+    let modules = ordered
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id).map(|dir| (id, dir)))
+        .collect();
+    GuestModules::from_ordered(modules).map_err(boot)
 }
 
 pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(), CliError> {
@@ -141,14 +106,14 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
     )
     .map_err(boot)?;
     config.validate(&images.join(&id)).map_err(boot)?;
-    let mounts = if rooted {
-        overlays(ctx, &profile, &config.system)?
+    let modules = if rooted {
+        guest_modules(ctx, &profile)?
     } else {
-        Vec::new()
+        GuestModules::default()
     };
     if command == "supervise" {
         let dir = ctx.layout.profile_dir(&profile)?;
-        return guest::supervise(&runtime, &dir, &profile, rooted, config, id, mounts)
+        return guest::supervise(&runtime, &dir, &profile, rooted, config, id, modules)
             .map_err(boot);
     }
     let log_path = runtime.join("guest.log");
@@ -208,19 +173,15 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
 }
 
 #[test]
-fn data_modules_cannot_replace_init_or_traverse_out_of_media() {
-    for path in [
-        "bin/init",
-        "etc/init/anr-root.rc",
-        "media/audio/../../bin/sh",
-        "fonts/.hidden",
-        "/fonts/x",
-        "fonts/a\nb",
-    ] {
-        assert!(data_target(Path::new(path)).is_err());
-    }
-    assert_eq!(
-        data_target(Path::new("fonts/Roboto-Regular.ttf")).unwrap(),
-        "/system/fonts/Roboto-Regular.ttf"
-    );
+fn guest_modules_reject_overlay_separators() {
+    assert!(GuestModules::from_ordered(vec![(
+        "bad:id".to_string(),
+        std::path::PathBuf::from("/tmp/mod")
+    )])
+    .is_err());
+    assert!(GuestModules::from_ordered(vec![(
+        "ok".to_string(),
+        std::path::PathBuf::from("/tmp/mod:name")
+    )])
+    .is_err());
 }

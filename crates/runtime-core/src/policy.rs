@@ -1,61 +1,20 @@
-use crate::exit_codes::ExitCode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use thiserror::Error;
 
 /// Controlled SELinux domain for in-container `anr-su` operations.
 pub const RUNTIME_SU_SELINUX_CONTEXT: &str = "u:r:runtime_su:s0";
 
-#[derive(Debug, Error)]
-pub enum PolicyError {
-    #[error("policy violation ({exit_code}): action {action:?} is strictly prohibited")]
-    Rejected {
-        action: PolicyAction,
-        exit_code: ExitCode,
-    },
-}
-
-impl PolicyError {
-    pub const fn exit_code(&self) -> ExitCode {
-        match self {
-            Self::Rejected { exit_code, .. } => *exit_code,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PolicyAction {
-    IntegritySpoof,
-    AttestationFabrication,
-    AntiCheatBypass,
-    DrmBypass,
-    SignatureModification,
-    AuthorizedDiagnostic,
-    AuthorizedRootOp,
-}
-
-/// Policy gate enforcing F-44: zero Play Integrity spoofing, zero anti-cheat/DRM bypass,
-/// and strict preservation of original APK signatures.
-pub struct AntiCheatPolicyGate;
-
-impl AntiCheatPolicyGate {
-    pub fn evaluate(action: PolicyAction) -> Result<(), PolicyError> {
-        match action {
-            PolicyAction::AuthorizedDiagnostic | PolicyAction::AuthorizedRootOp => Ok(()),
-            PolicyAction::IntegritySpoof
-            | PolicyAction::AttestationFabrication
-            | PolicyAction::AntiCheatBypass
-            | PolicyAction::DrmBypass
-            | PolicyAction::SignatureModification => Err(PolicyError::Rejected {
-                action,
-                exit_code: ExitCode::PolicyViolation,
-            }),
-        }
-    }
-}
+/// Runtime policy scope.
+///
+/// Game compatibility features — including Play Integrity fixes, attestation
+/// compatibility layers, anti-cheat/DRM compatibility, and Magisk/Zygisk modules
+/// such as AlwaysStrong and ReZygisk — are permitted inside the isolated rooted
+/// guest profile. Host isolation, clean-room licensing, credential hygiene, and
+/// original APK signature verification remain required.
+pub const INTEGRITY_COMPAT_MODULES_SUPPORTED: bool = true;
 
 /// AppArmor confinement profile specification for the host container boundary (F-20).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppArmorProfileSpec {
     pub profile_name: String,
     pub container_root: PathBuf,

@@ -8,7 +8,7 @@ use runtime_core::overlayfs::{
     detect_best_backend, execute_ephemeral_userns_overlay_test, OverlayBackend, OverlaySpec,
 };
 use runtime_core::policy::{
-    AntiCheatPolicyGate, AppArmorProfileSpec, PolicyAction, RUNTIME_SU_SELINUX_CONTEXT,
+    AppArmorProfileSpec, INTEGRITY_COMPAT_MODULES_SUPPORTED, RUNTIME_SU_SELINUX_CONTEXT,
 };
 use runtime_core::proto::{
     decode_line, encode_line, host_socket_path, AppInstallRequest, AppLaunchRequest,
@@ -327,27 +327,14 @@ fn lifecycle_normal_boot_and_safe_mode_trigger() {
 }
 
 #[test]
-fn policy_gate_blocks_spoofing_and_anticheat_bypass() {
+fn integrity_compatibility_modules_are_supported_in_guest() {
     assert_eq!(RUNTIME_SU_SELINUX_CONTEXT, "u:r:runtime_su:s0");
+    assert!(INTEGRITY_COMPAT_MODULES_SUPPORTED);
 
     let aa = AppArmorProfileSpec::new("anr-container", PathBuf::from("/var/lib/anr"));
     let rendered = aa.render_profile();
     assert!(rendered.contains("profile anr-container"));
     assert!(rendered.contains("deny capability sys_module"));
-
-    assert!(AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedDiagnostic).is_ok());
-    assert!(AntiCheatPolicyGate::evaluate(PolicyAction::AuthorizedRootOp).is_ok());
-
-    for forbidden in [
-        PolicyAction::IntegritySpoof,
-        PolicyAction::AttestationFabrication,
-        PolicyAction::AntiCheatBypass,
-        PolicyAction::DrmBypass,
-        PolicyAction::SignatureModification,
-    ] {
-        let err = AntiCheatPolicyGate::evaluate(forbidden).unwrap_err();
-        assert_eq!(err.exit_code(), ExitCode::PolicyViolation);
-    }
 }
 
 #[test]

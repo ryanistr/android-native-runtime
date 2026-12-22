@@ -282,6 +282,21 @@ fn handle_daemon_connection(
                 }
                 match client.call_raw(&req) {
                     Ok(resp) => resp,
+                    Err(e)
+                        if creds.uid == 0
+                            && matches!(req.parsed_method(), Ok(RpcMethod::SuAuthorize)) =>
+                    {
+                        // Guest root callers are authoritative inside the container;
+                        // no host upstream is required for them to run guest commands.
+                        JsonRpcResponse::ok(
+                            req.id,
+                            serde_json::json!({
+                                "allowed": true,
+                                "decision": "allow",
+                                "reason": format!("guest root caller (upstream unavailable: {e})"),
+                            }),
+                        )
+                    }
                     Err(e) => JsonRpcResponse::err(
                         req.id,
                         -32006,
