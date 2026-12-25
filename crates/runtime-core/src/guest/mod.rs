@@ -8,6 +8,7 @@ use std::{
     os::unix::{
         fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -17,14 +18,40 @@ use std::{
 
 pub mod display;
 mod session;
+mod wayland_proxy;
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provision {
     pub system: PathBuf,
     pub vendor: PathBuf,
     pub subuid: u32,
     pub subgid: u32,
+}
+
+/// One game's host storage folder, bound into the guest after Android boots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerAppStorage {
+    pub package: String,
+    pub source: PathBuf,
+    /// App-private `/data/data/<pkg>` instead of external `Android/data` + `obb`.
+    pub internal: bool,
+}
+
+/// Tab-separated kind/package/source lines consumed by `mount.sh`.
+pub fn storage_env(storage: &[PerAppStorage]) -> String {
+    storage
+        .iter()
+        .map(|item| {
+            format!(
+                "{}\t{}\t{}",
+                if item.internal { "internal" } else { "external" },
+                item.package,
+                item.source.display()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Provision {
@@ -106,6 +133,10 @@ impl Provision {
     }
 }
 
+/// How long a boot may take before the supervisor gives up. Module-heavy or
+/// GApps images on a cold cache can need several minutes.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(300);
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Status {
     pub module_ids: Vec<String>,
@@ -179,6 +210,22 @@ fn copy_module_tree(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755))
+}
+
+/// Restricts this process (and everything it spawns) to the first `cores` CPUs.
+fn pin_to_cores(cores: u32) -> io::Result<()> {
+    let cores = cores.clamp(1, libc::CPU_SETSIZE as u32);
+    // SAFETY: cpu_set_t is plain POD; the mask covers exactly `cores` bits.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for cpu in 0..cores {
+            libc::CPU_SET(cpu as usize, &mut set);
+        }
+        if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 pub fn namespace_args(uid: u32, gid: u32, subuid: u32, subgid: u32) -> io::Result<Vec<String>> {
@@ -312,7 +359,83 @@ fn network(pid: u32) -> io::Result<Owned> {
     Err(io::Error::other("could not bring up isolated eth0"))
 }
 
-fn probe(state: &mut Status) -> io::Result<()> {
+/// Re-binds each staged game folder onto the path apps see through vold's FUSE
+/// view. vold mounts and remounts that view during boot, so retry for a while
+/// instead of assuming the first attempt sticks.
+fn apply_storage(init: u32, storage: &[PerAppStorage]) {
+    let script = "mkdir -p \"$1\" && \
+        [ \"$(stat -c %d:%i \"$1\")\" = \"$(stat -c %d:%i \"$2\")\" ] || \
+        { mount --bind \"$2\" \"$1\" && \
+          [ \"$(stat -c %d:%i \"$1\")\" = \"$(stat -c %d:%i \"$2\")\" ]; }";
+    let bind = |target: &str, source: &str| {
+        Command::new("timeout")
+            .args(["10", "nsenter"])
+            .args([
+                "-t",
+                &init.to_string(),
+                "-U",
+                "-m",
+                "-p",
+                "-n",
+                "-i",
+                "-u",
+                "--root",
+                "--wd=/",
+                "--",
+                "/system/bin/sh",
+                "-c",
+                script,
+                "anr-storage",
+                target,
+                source,
+            ])
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let targets: Vec<(String, String)> = storage
+        .iter()
+        .flat_map(|item| {
+            if item.internal {
+                return vec![(
+                    format!("/data/data/{}", item.package),
+                    format!("/data/.anr-game-storage/{}", item.package),
+                )];
+            }
+            ["data", "obb"]
+                .into_iter()
+                .map(|kind| {
+                    (
+                        format!("/mnt/user/0/emulated/0/Android/{kind}/{}", item.package),
+                        format!("/data/media/0/Android/{kind}/{}", item.package),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut bound = vec![false; targets.len()];
+    let mut reported = false;
+    // vold can remount the FUSE view at any point, so keep the binds alive for
+    // the lifetime of this guest instead of assuming one attempt sticks.
+    loop {
+        for (index, (target, source)) in targets.iter().enumerate() {
+            bound[index] = bind(target, source);
+        }
+        let all = bound.iter().all(|ok| *ok);
+        if all && !reported {
+            for (target, source) in &targets {
+                eprintln!("storage bind: {target} -> {source}");
+            }
+            reported = true;
+        } else if !all {
+            reported = false;
+        }
+        thread::sleep(Duration::from_secs(if all { 30 } else { 5 }));
+    }
+}
+
+fn probe(runtime: &Path, state: &mut Status) -> io::Result<()> {
+    let output_path = runtime.join("probe.out");
+    let output_file = fs::File::create(&output_path)?;
     let result = Command::new("timeout")
         .args([
             "-k",
@@ -346,15 +469,18 @@ fn probe(state: &mut Status) -> io::Result<()> {
         dumpsys connectivity | grep 'Ethernet CONNECTED' | grep -q IS_VALIDATED && echo validated
         exit 0"#,
         ])
-        .output()?;
-    let out = String::from_utf8_lossy(&result.stdout);
+        .stdout(Stdio::from(output_file))
+        .stderr(Stdio::null())
+        .status()?;
+    let out = fs::read_to_string(&output_path).unwrap_or_default();
+    let _ = fs::remove_file(&output_path);
     let mut lines = out.lines();
     let service = lines.next();
     let broker = service == Some("running");
     if broker && !state.rooted {
         return Err(io::Error::other("unexpected active root broker"));
     }
-    state.ready = result.status.success()
+    state.ready = result.success()
         && if state.rooted {
             broker
         } else {
@@ -410,6 +536,8 @@ pub fn supervise(
     config: Provision,
     generation: String,
     modules: GuestModules,
+    storage: &[PerAppStorage],
+    cpu_cores: Option<u32>,
 ) -> io::Result<()> {
     if !rooted && !modules.is_empty() {
         return Err(io::Error::other("unrooted guest cannot mount modules"));
@@ -467,14 +595,15 @@ pub fn supervise(
         .collect();
     fs::write(data.join("adb/anr-modules.order"), order)?;
 
-    let display = PathBuf::from(
+    let wayland = PathBuf::from(
         std::env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::other("missing XDG_RUNTIME_DIR"))?,
     )
     .join(std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into()));
-    if !display.metadata()?.file_type().is_socket() {
+    if !wayland.metadata()?.file_type().is_socket() {
         return Err(io::Error::other("missing Wayland socket"));
     }
+    let display = wayland_proxy::WaylandProxy::start(&wayland, runtime)?;
     let display_jar = display::write_display_jar(runtime)?;
     let displays = runtime.join("displays");
     match fs::symlink_metadata(&displays) {
@@ -517,8 +646,8 @@ pub fn supervise(
     }
     // SAFETY: these calls only read process credentials.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let mut guest = Owned(
-        Command::new("/usr/bin/unshare")
+    let mut command = Command::new("/usr/bin/unshare");
+    command
             .args(namespace_args(uid, gid, config.subuid, config.subgid)?)
             .args(["/bin/sh", "-ec", include_str!("mount.sh"), "anr-mount"])
             .env_clear()
@@ -527,10 +656,12 @@ pub fn supervise(
             .env("data", data)
             .env("system", config.system)
             .env("vendor", config.vendor)
-            .env("display", display)
+            .env("display", display.path())
+            .env("rootsvc_socket", runtime.join("rootsvc.sock"))
             .env("display_jar", display_jar)
             .env("bootstrap", bootstrap)
             .env("props", props)
+            .env("storage_mounts", storage_env(storage))
             .env(
                 "module_system_lowers",
                 modules
@@ -558,12 +689,21 @@ pub fn supervise(
                     .collect::<Vec<_>>()
                     .join(":"),
             )
-            .stdin(Stdio::null())
-            .spawn()?,
-    );
+            .stdin(Stdio::null());
+    if let Some(cores) = cpu_cores {
+        // SAFETY: the closure only sets this child's CPU affinity before exec.
+        unsafe {
+            command.pre_exec(move || pin_to_cores(cores));
+        }
+    }
+    let mut guest = Owned(command.spawn()?);
     let pid = init_pid(&mut guest.0)?;
     let mut slirp = network(pid)?;
-    let shared = std::sync::Arc::new(session::Shared::new(pid, runtime.to_path_buf()));
+    let shared = std::sync::Arc::new(session::Shared::new(pid, runtime.to_path_buf(), rooted));
+    if !storage.is_empty() {
+        let storage = storage.to_vec();
+        thread::spawn(move || apply_storage(pid, &storage));
+    }
     let mut state = Status {
         module_ids: modules.modules.iter().map(|(id, _)| id.clone()).collect(),
         generation,
@@ -574,7 +714,7 @@ pub fn supervise(
         network_validated: false,
         window_open: false,
     };
-    let deadline = Instant::now() + Duration::from_secs(150);
+    let deadline = Instant::now() + READY_TIMEOUT;
     let mut started = false;
     let mut next_probe = Instant::now();
     loop {
@@ -589,7 +729,7 @@ pub fn supervise(
             return Err(io::Error::other("Android readiness timeout"));
         }
         if !started && Instant::now() >= next_probe {
-            probe(&mut state)?;
+            probe(runtime, &mut state)?;
             state.window_open |= shared.has_active_sessions();
             started = state.ready;
             next_probe = Instant::now() + Duration::from_secs(2);
@@ -633,7 +773,7 @@ pub fn supervise(
                         return Ok(());
                     }
                     "status\n" => {
-                        probe(&mut state)?;
+                        probe(runtime, &mut state)?;
                         state.window_open |= shared.has_active_sessions();
                         started |= state.ready;
                         let _ = serde_json::to_writer(client, &state);
@@ -655,5 +795,43 @@ fn wait_idle(shared: &session::Shared, limit: Duration) {
     let until = Instant::now() + limit;
     while !shared.idle() && Instant::now() < until {
         sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_env_lists_package_and_source() {
+        let storage = [PerAppStorage {
+            package: "com.example.game".into(),
+            source: PathBuf::from("/mnt/mainline/games/Example"),
+            internal: false,
+        }];
+        assert_eq!(
+            storage_env(&storage),
+            "external\tcom.example.game\t/mnt/mainline/games/Example"
+        );
+        let internal = [PerAppStorage {
+            package: "com.example.game".into(),
+            source: PathBuf::from("/mnt/mainline/games/Example"),
+            internal: true,
+        }];
+        assert!(storage_env(&internal).starts_with("internal\t"));
+        assert_eq!(storage_env(&[]), "");
+    }
+
+    #[test]
+    fn child_process_inherits_pinned_cores() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "grep Cpus_allowed_list /proc/self/status"]);
+        // SAFETY: the closure only restricts the child's CPU affinity before exec.
+        unsafe {
+            command.pre_exec(|| pin_to_cores(2));
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("0-1"), "unexpected affinity: {text}");
     }
 }

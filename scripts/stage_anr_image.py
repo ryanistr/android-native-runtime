@@ -17,8 +17,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_IMAGE_CONTRACT = REPO_ROOT / "scripts/image_contract.json"
 FIXED_MTIME = 1704067200
 OVERLAY_REQUIRED = (
     "lib64/libndk_translation.so",
@@ -238,6 +240,107 @@ def extract_image(extractor_dir, image, dest, input_dir, name):
     env["PYTHONPATH"] = str(py_dir) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     run([sys.executable, py_dir / "imgextractor.py", link, dest])
+
+
+def load_image_contract(path):
+    path = Path(path)
+    try:
+        contract = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"cannot load image contract {path}: {error}")
+    if contract.get("schema") != 1:
+        raise SystemExit(f"unsupported image contract schema in {path}")
+    return contract
+
+
+def property_values(text):
+    values = {}
+    for line in text.splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def validate_image_contract(out_root, contract):
+    """Refuse to patch when the base Android version or required anchors moved."""
+    root = Path(out_root)
+    root_system = root / "system/system"
+    root_vendor = root / "vendor"
+    errors = []
+    for rel in contract.get("required_paths", []):
+        path = root / rel
+        if not path.exists():
+            errors.append(f"expected Android anchor path missing: {rel}")
+    for rel, entries in contract.get("required_zip_entries", {}).items():
+        path = root / rel
+        if not path.is_file():
+            continue
+        try:
+            with zipfile.ZipFile(path) as archive:
+                names = set(archive.namelist())
+        except (OSError, zipfile.BadZipFile) as error:
+            errors.append(f"cannot inspect anchor archive {rel}: {error}")
+            continue
+        for entry in entries:
+            if entry not in names:
+                errors.append(
+                    f"expected Android anchor entry missing: {rel}!/{entry}")
+    files = {
+        "system": root_system / "build.prop",
+        "vendor": root_vendor / "odm/etc/build.prop",
+    }
+    texts = {}
+    lines_by_file = {}
+    for name, path in files.items():
+        if not path.is_file():
+            errors.append(f"expected property anchor file missing: {path.relative_to(root)}")
+            continue
+        text = path.read_text()
+        texts[name] = text
+        lines_by_file[name] = set(text.splitlines())
+    for section, props_key, prefixes_key in (
+        ("system", "system_properties", "system_property_prefixes"),
+        ("vendor", "vendor_properties", "vendor_property_prefixes"),
+    ):
+        text = texts.get(section)
+        if text is None:
+            continue
+        lines = lines_by_file[section]
+        values = property_values(text)
+        for expected in contract.get(props_key, []):
+            if expected in lines:
+                continue
+            key, _ = expected.split("=", 1)
+            actual = values.get(key)
+            if actual is None:
+                errors.append(f"expected property anchor missing: {expected}")
+            else:
+                errors.append(
+                    f"Android version/config changed: expected {expected}, got {key}={actual}")
+        for key, prefix in contract.get(prefixes_key, {}).items():
+            actual = values.get(key)
+            if actual is None:
+                errors.append(f"expected property anchor missing: {key}=...")
+            elif not actual.startswith(prefix):
+                errors.append(
+                    f"Android version/config changed: expected {key} starting "
+                    f"with {prefix!r}, got {key}={actual}")
+    vendor_keys = contract.get("vendor_property_keys", [])
+    if "vendor" in texts:
+        values = property_values(texts["vendor"])
+        for key in vendor_keys:
+            if key not in values:
+                errors.append(f"expected vendor property anchor missing: {key}")
+    anchor = contract.get("ueventd_anchor")
+    ueventd = root_system / "etc/ueventd.rc"
+    if anchor and ueventd.is_file() and anchor not in ueventd.read_text():
+        errors.append(f"expected ueventd anchor missing: {anchor}")
+    if errors:
+        raise SystemExit(
+            "base image does not match the pinned Android image contract; "
+            "review the base image/version and update scripts/image_contract.json "
+            "and the patch code before retrying:\n  " + "\n  ".join(errors))
 
 
 def rewrite_props(path, transform):
@@ -496,6 +599,9 @@ def stage(args):
         Path(args.base_system).resolve(), "file", "base system image")
     base_vendor = require_input(
         Path(args.base_vendor).resolve(), "file", "base vendor image")
+    contract_path = require_input(
+        Path(args.image_contract).resolve(), "file", "image contract")
+    contract = load_image_contract(contract_path)
     tools_dir = require_input(
         Path(args.tools).resolve(), "dir", "RomTools tool directory")
     extractor_dir = tools_dir
@@ -551,6 +657,9 @@ def stage(args):
             raise SystemExit("base system extraction did not yield build.prop")
         if not (root_vendor / "odm/etc/build.prop").is_file():
             raise SystemExit("base vendor extraction did not yield odm props")
+        # Validate the Android version and every anchor before modifying a
+        # property or file in the temporary tree.
+        validate_image_contract(tree, contract)
         gms_components = proprietary_components(root_system)
         if gms_components and not args.allow_external_gms:
             raise SystemExit(
@@ -588,6 +697,13 @@ def stage(args):
             "schema": 1,
             "arch": "x86_64",
             "fixed_mtime": FIXED_MTIME,
+            "image_contract": {
+                "path": str(contract_path),
+                "sha256": sha256_file(contract_path),
+                "android_release": contract.get("android_release"),
+                "android_sdk": contract.get("android_sdk"),
+                "build_id": contract.get("build_id"),
+            },
             "base": {
                 "system": {
                     "path": str(base_system),
@@ -670,6 +786,10 @@ def main():
                              "root (system/lib64, system/bin, system/etc layout)")
     parser.add_argument("--native-bridge-provenance", required=True,
                         help="recorded source/license note for the overlay")
+    parser.add_argument("--image-contract",
+                        default=str(DEFAULT_IMAGE_CONTRACT),
+                        help="pinned Android version and anchor contract "
+                             "(default: scripts/image_contract.json)")
     parser.add_argument("--anr-root", required=True,
                         help="x86_64-linux-android rootsvc binary")
     parser.add_argument("--anr-su", required=True,

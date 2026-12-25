@@ -108,6 +108,78 @@ class StagingTransforms(unittest.TestCase):
             self.assertEqual(stage.proprietary_components(root),
                              ["product/priv-app/Phonesky"])
 
+    @staticmethod
+    def contract_tree(temp):
+        root = Path(temp)
+        for rel in (
+            "system/system/bin/init",
+            "system/system/bin/app_process64",
+            "system/system/bin/app_process32",
+            "system/system/lib64/libandroid_runtime.so",
+            "system/system/etc/ueventd.rc",
+            "vendor/odm/etc/build.prop",
+            "vendor/waydroid.prop",
+        ):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        (root / "system/system/etc/ueventd.rc").write_text(
+            "subsystem cpu\nuevent_socket_rcvbuf_size 16M\n")
+        (root / "system/system/build.prop").write_text("\n".join((
+            "ro.build.version.release=13",
+            "ro.build.version.sdk=33",
+            "ro.build.id=TQ3A.230901.001",
+            "ro.product.system.brand=waydroid",
+            "ro.product.system.device=waydroid_x86_64",
+            "ro.lineage.version=20.0-20260927-VANILLA-waydroid_x86_64",
+            "ro.system.build.fingerprint=waydroid/lineage_waydroid_x86_64/waydroid_x86_64:13/TQ3A.230901.001/eng:userdebug/test-keys",
+        )) + "\n")
+        (root / "vendor/odm/etc/build.prop").write_text("\n".join((
+            "ro.product.odm.brand=waydroid",
+            "ro.product.odm.device=waydroid_x86_64",
+            "ro.odm.build.fingerprint=waydroid/lineage_waydroid_x86_64/waydroid_x86_64:13/TQ3A.230901.001/eng:userdebug/test-keys",
+            "ro.odm.product.cpu.abilist=x86_64,x86",
+            "ro.odm.product.cpu.abilist32=x86",
+            "ro.odm.product.cpu.abilist64=x86_64",
+        )) + "\n")
+        import zipfile
+        for rel in (
+            "system/system/framework/framework.jar",
+            "system/system/framework/services.jar",
+        ):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("classes.dex", b"dex")
+        return root
+
+    def test_contract_passes_and_blocks_version_or_anchor_drift(self):
+        contract = stage.load_image_contract(stage.DEFAULT_IMAGE_CONTRACT)
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.contract_tree(temp)
+            stage.validate_image_contract(root, contract)
+            build_prop = root / "system/system/build.prop"
+            original = build_prop.read_text()
+            build_prop.write_text(original.replace(
+                "ro.build.version.release=13", "ro.build.version.release=14"))
+            with self.assertRaises(SystemExit) as raised:
+                stage.validate_image_contract(root, contract)
+            self.assertIn("Android version/config changed", str(raised.exception))
+            build_prop.write_text(original)
+            ueventd = root / "system/system/etc/ueventd.rc"
+            ueventd.write_text("subsystem cpu\n")
+            with self.assertRaises(SystemExit) as raised:
+                stage.validate_image_contract(root, contract)
+            self.assertIn("ueventd anchor missing", str(raised.exception))
+            ueventd.write_text("subsystem cpu\nuevent_socket_rcvbuf_size 16M\n")
+            import zipfile
+            with zipfile.ZipFile(
+                    root / "system/system/framework/services.jar", "w") as archive:
+                archive.writestr("classes2.dex", b"dex")
+            with self.assertRaises(SystemExit) as raised:
+                stage.validate_image_contract(root, contract)
+            self.assertIn("anchor entry missing", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

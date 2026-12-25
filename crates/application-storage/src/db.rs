@@ -89,6 +89,14 @@ CREATE TABLE IF NOT EXISTS translation_cache (
     artifact_path TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS game_storage (
+    package_name TEXT PRIMARY KEY,
+    root TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('external', 'internal')),
+    updated_at TEXT NOT NULL
+);
 "#;
 
 /// SQLite `state.db` wrapper implementing Interface Contract #3.
@@ -104,6 +112,7 @@ impl StateDb {
             }
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA_SQL)?;

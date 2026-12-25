@@ -13,6 +13,8 @@ use std::time::Duration;
 pub const DEFAULT_WIDTH: u32 = 800;
 pub const DEFAULT_HEIGHT: u32 = 600;
 pub const DEFAULT_DPI: u32 = 160;
+/// Set in the first header word when a file descriptor accompanies the frame.
+pub const FRAME_FD_FLAG: u32 = 1 << 31;
 pub const MIN_DIM: u32 = 128;
 pub const MAX_DIM: u32 = 4096;
 pub const MAX_PITCH: u32 = 16384;
@@ -154,6 +156,51 @@ pub fn start_display(
     width: u32,
     height: u32,
 ) -> Result<DisplaySession, DisplayError> {
+    start_display_with(runtime, package, width, height, DEFAULT_DPI, &[])
+}
+
+pub fn start_display_with_dpi(
+    runtime: &Path,
+    package: &str,
+    width: u32,
+    height: u32,
+    dpi: u32,
+) -> Result<DisplaySession, DisplayError> {
+    start_display_with(runtime, package, width, height, dpi, &[])
+}
+
+/// Starts a display and passes `extras` as `--es key value` intent extras to the activity.
+pub fn start_display_with(
+    runtime: &Path,
+    package: &str,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    extras: &[(&str, &str)],
+) -> Result<DisplaySession, DisplayError> {
+    start_display_inner(runtime, package, width, height, dpi, extras, false)
+}
+
+/// Starts a display for the external SDL presenter (`anr-window`), which
+/// consumes CPU frames. Embedded launcher displays keep the dmabuf path.
+pub fn start_display_for_window(
+    runtime: &Path,
+    package: &str,
+    width: u32,
+    height: u32,
+) -> Result<DisplaySession, DisplayError> {
+    start_display_inner(runtime, package, width, height, DEFAULT_DPI, &[], true)
+}
+
+fn start_display_inner(
+    runtime: &Path,
+    package: &str,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    extras: &[(&str, &str)],
+    cpu: bool,
+) -> Result<DisplaySession, DisplayError> {
     if !valid_package(package) {
         return Err(DisplayError::Rejected("invalid Android package name".into()));
     }
@@ -162,12 +209,24 @@ pub fn start_display(
             "display dimensions must be 128..4096".into(),
         ));
     }
-    let request = serde_json::json!({
+    if !(120..=640).contains(&dpi) {
+        return Err(DisplayError::Rejected("display dpi must be 120..640".into()));
+    }
+    let extras: serde_json::Map<String, serde_json::Value> = extras
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), serde_json::Value::String((*value).to_string())))
+        .collect();
+    let mut request = serde_json::json!({
         "cmd": "display.start",
         "package": package,
         "width": width,
         "height": height,
+        "dpi": dpi,
+        "extras": extras,
     });
+    if cpu {
+        request["cpu"] = serde_json::Value::Bool(true);
+    }
     let response = exchange(runtime, &request)?.ok_or(DisplayError::Unavailable)?;
     if response.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return Err(response_error(&response));
@@ -217,6 +276,205 @@ pub fn presenter_path() -> io::Result<PathBuf> {
     Ok(PathBuf::from("anr-window"))
 }
 
+/// Graphical session variables a GUI presenter (`anr-window`) child needs to
+/// reach the compositor. `anr app launch` and the in-launcher app menu run in
+/// the desktop session; the supervised guest daemon is headless and must not
+/// own a Wayland socket. Only these known keys are ever forwarded to the
+/// presenter, so a sanitized or sparse daemon environment cannot drop the
+/// compositor target and no arbitrary daemon variable leaks to the child.
+pub const PRESENTER_ENV_ALLOW: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "XAUTHORITY",
+];
+
+fn apply_presenter_env(command: &mut Command) {
+    for &key in PRESENTER_ENV_ALLOW {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod presenter_env_allow_tests {
+    use super::*;
+
+    #[test]
+    fn allow_list_is_exactly_the_graphical_session_vars() {
+        assert_eq!(
+            PRESENTER_ENV_ALLOW,
+            ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY", "XAUTHORITY"]
+        );
+    }
+
+    #[test]
+    fn apply_forwards_each_graphical_var_present_in_the_caller() {
+        let mut command = Command::new("true");
+        apply_presenter_env(&mut command);
+        let queued: std::collections::HashSet<std::ffi::OsString> = command
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|_| key.to_os_string()))
+            .collect();
+        for &key in PRESENTER_ENV_ALLOW {
+            if std::env::var_os(key).is_some() {
+                assert!(
+                    queued.contains(std::ffi::OsStr::new(key)),
+                    "{key} must be queued for the presenter child"
+                );
+            }
+        }
+    }
+}
+
+/// Foreground transition emitted by the guest `DisplayHost` when the top task
+/// on its display changes: `ANR_FG=<package> task=<taskId>`. The supervisor
+/// uses the task id to move a Play-Store-launched task onto its own display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundEvent {
+    pub package: String,
+    pub task_id: u32,
+}
+
+pub fn parse_foreground_event(line: &str) -> Option<ForegroundEvent> {
+    let line = line.trim();
+    let rest = line.strip_prefix("ANR_FG=")?.trim();
+    let mut fields = rest.split_whitespace();
+    let pkg = fields.next()?;
+    if pkg.is_empty() || !pkg.contains('.') {
+        return None;
+    }
+    let mut task_id = 0u32;
+    for field in fields {
+        let value = field.strip_prefix("task=")?;
+        task_id = value.parse().ok()?;
+    }
+    Some(ForegroundEvent {
+        package: pkg.to_string(),
+        task_id,
+    })
+}
+
+/// Package that owns the permanent embedded launcher display.
+pub const VENDING_PACKAGE: &str = "com.android.vending";
+
+/// Supervisor routing decision for a guest foreground change. The guest
+/// emits `ANR_FG` only when the foreground package actually changes, so a
+/// non-vending package arriving on the vending display is itself the
+/// debounced launch signal; the policy is stateless and cannot self-loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForegroundRoute {
+    /// No window action: vending itself, an empty/invalid event, or a
+    /// non-embedded (already per-app) display session.
+    Ignore,
+    /// Hand this newly foregrounded app to its own presenter/window. The
+    /// executor starts a dedicated display + `anr-window` and re-pins vending.
+    OpenExternalWindow { package: String },
+}
+
+pub fn route_foreground(session_package: &str, foreground_package: &str) -> ForegroundRoute {
+    let pkg = foreground_package.trim();
+    if session_package == VENDING_PACKAGE
+        && !pkg.is_empty()
+        && pkg != VENDING_PACKAGE
+        && pkg.contains('.')
+    {
+        ForegroundRoute::OpenExternalWindow {
+            package: pkg.to_string(),
+        }
+    } else {
+        ForegroundRoute::Ignore
+    }
+}
+
+#[cfg(test)]
+mod routing_policy_tests {
+    use super::*;
+
+    #[test]
+    fn vending_display_foreground_app_opens_an_external_window() {
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, "com.HoYoverse.hkrpgoversea"),
+            ForegroundRoute::OpenExternalWindow {
+                package: "com.HoYoverse.hkrpgoversea".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn ignores_vending_itself_empty_invalid_and_other_sessions() {
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, VENDING_PACKAGE),
+            ForegroundRoute::Ignore
+        );
+        assert_eq!(route_foreground(VENDING_PACKAGE, ""), ForegroundRoute::Ignore);
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, "bad pkg"),
+            ForegroundRoute::Ignore
+        );
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, "nosuchdot"),
+            ForegroundRoute::Ignore
+        );
+        // A per-app game display session never triggers another window.
+        assert_eq!(
+            route_foreground("com.HoYoverse.hkrpgoversea", "com.other.Game"),
+            ForegroundRoute::Ignore
+        );
+    }
+
+    #[test]
+    fn change_only_events_keep_policy_stateless_and_loop_free() {
+        // Returning to Play Store is ignored; the next distinct foreground
+        // app is a fresh change-only event and routes without stored state.
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, VENDING_PACKAGE),
+            ForegroundRoute::Ignore
+        );
+        assert_eq!(
+            route_foreground(VENDING_PACKAGE, "com.miHoYo.GenshinImpact"),
+            ForegroundRoute::OpenExternalWindow {
+                package: "com.miHoYo.GenshinImpact".to_string()
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod foreground_event_tests {
+    use super::*;
+
+    #[test]
+    fn parses_foreground_package_event() {
+        assert_eq!(
+            parse_foreground_event("ANR_FG=com.android.vending"),
+            Some(ForegroundEvent {
+                package: "com.android.vending".to_string(),
+                task_id: 0,
+            })
+        );
+        assert_eq!(
+            parse_foreground_event("  ANR_FG=com.HoYoverse.hkrpgoversea task=100  \n"),
+            Some(ForegroundEvent {
+                package: "com.HoYoverse.hkrpgoversea".to_string(),
+                task_id: 100,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_non_events_and_malformed_packages() {
+        assert_eq!(parse_foreground_event("ANR_DISPLAY=2"), None);
+        assert_eq!(parse_foreground_event("ANR_FG="), None);
+        assert_eq!(parse_foreground_event("ANR_FG=bad pkg"), None);
+        assert_eq!(parse_foreground_event("ANR_FG=nosuchdot"), None);
+        assert_eq!(parse_foreground_event("ANR_FG=com.ok task=bad"), None);
+        assert_eq!(parse_foreground_event("ANR_FG=com.ok extra=1"), None);
+        assert_eq!(parse_foreground_event("random log line"), None);
+    }
+}
+
 pub fn spawn_presenter(
     runtime: &Path,
     session: &DisplaySession,
@@ -236,6 +494,7 @@ pub fn spawn_presenter(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
+    apply_presenter_env(&mut command);
     if wait {
         let status = command.status()?;
         return Ok(Some(status));

@@ -21,6 +21,7 @@ pub struct LauncherApp {
     pub frame_count: usize,
     pub view_step: usize,
     pub rendered_views: BTreeSet<NavTab>,
+    pub webui_rendered: bool,
     pub theme_applied: bool,
 }
 
@@ -32,11 +33,13 @@ impl LauncherApp {
             frame_count: 0,
             view_step: 0,
             rendered_views: BTreeSet::new(),
+            webui_rendered: false,
             theme_applied: false,
         }
     }
 
     fn render_top_header(&mut self, ctx: &egui::Context) {
+        self.state.poll_notifications();
         egui::TopBottomPanel::top("top_header")
             .frame(
                 Frame::none()
@@ -52,40 +55,118 @@ impl LauncherApp {
                     ui.add_space(MD);
                     ui.separator();
                     ui.add_space(SM);
-                    let (label, tip) = match self.state.android.last.as_ref() {
-                        Some(status) if status.ready => (
-                            format!("Local Android ready · {}", status.profile),
-                            format!(
-                                "Generation {} · profile {} · {}",
-                                status.generation,
-                                status.profile,
-                                if status.rooted { "rooted" } else { "unrooted" }
+                    let (label, tip) = if self.state.android.restarting() {
+                        (
+                            "Restarting Android…".into(),
+                            "Waiting for Android to confirm the new configuration".into(),
+                        )
+                    } else if self.state.android.booting() {
+                        (
+                            "Starting Android…".into(),
+                            "Waiting for the local Android container to become ready".into(),
+                        )
+                    } else {
+                        match self.state.android.last.as_ref() {
+                            Some(status) => (
+                                format!("Local Android ready · {}", status.profile),
+                                format!(
+                                    "Generation {} · profile {} · {}",
+                                    status.generation,
+                                    status.profile,
+                                    if status.rooted { "rooted" } else { "unrooted" }
+                                ),
                             ),
-                        ),
-                        Some(_) => (
-                            "Local Android starting".to_string(),
-                            "Android is initializing".to_string(),
-                        ),
-                        None => (
-                            "Local Android unavailable".to_string(),
-                            "Start Android with `anr runtime start`".to_string(),
-                        ),
+                            None => (
+                                "Local Android unavailable".to_string(),
+                                "Android could not be started; see the status message".to_string(),
+                            ),
+                        }
                     };
+                    if self.state.android.booting() {
+                        ui.add(Spinner::new().size(16.).color(ACCENT));
+                    }
                     ui.label(RichText::new(label).color(TEXT_MUTED).size(SMALL))
                         .on_hover_text(tip);
+                    if let Some(notification) = self.state.notifications.first() {
+                        ui.separator();
+                        let text = if notification.text.is_empty() {
+                            notification.title.clone()
+                        } else {
+                            format!("{}: {}", notification.title, notification.text)
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(text).size(SMALL).color(TEXT_MUTED))
+                                .truncate(),
+                        )
+                        .on_hover_text(format!(
+                            "{}\n{}",
+                            notification.package, notification.text
+                        ));
+                    }
                     if self.state.root_cfg.safe_mode {
                         theme::status_badge(ui, "Safe mode", WARNING, WARNING_SOFT);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.state.active_tab == NavTab::PlayStore
+                            && theme::secondary_button(ui, "Refresh").clicked()
+                        {
+                            self.state.play.refresh();
+                            ctx.request_repaint();
+                        }
                         if self.state.root_cfg.pending_restart {
                             ui.label(RichText::new("Changes pending").size(SMALL).color(WARNING));
                         }
                     });
                 });
+                if self.state.android.booting() {
+                    let bounds = ui.max_rect();
+                    theme::indeterminate_bar(
+                        ui,
+                        Rect::from_min_size(
+                            pos2(bounds.left(), bounds.bottom() - 2.),
+                            vec2(bounds.width(), 2.),
+                        ),
+                        ACCENT,
+                    );
+                }
             });
     }
 
+    fn render_webui(&mut self, ctx: &egui::Context) {
+        let Some(module) = self.state.webui_module.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new(format!("WebUI · {module}"))
+            .id(Id::new("module_webui"))
+            .open(&mut open)
+            .default_size(vec2(880., 620.))
+            .resizable(true)
+            .show(ctx, |ui| {
+                let (ready, init_pid) = match self.state.android.last.as_ref() {
+                    Some(status) => (status.ready, status.init_pid),
+                    None => (false, 0),
+                };
+                self.state
+                    .webui
+                    .configure("com.anr.webui", &[("module", &module)]);
+                self.state.webui.note_android(ready, init_pid);
+                let runtime = self.state.layout.runtime_dir();
+                let profile = self.state.active_profile_id().to_owned();
+                self.state
+                    .webui
+                    .ui(ui, runtime, &profile, ready, (1920, 1080), 160, 60);
+            });
+        self.webui_rendered = true;
+        if !open {
+            self.state.close_webui();
+        }
+    }
+
     fn render_status_toast(&mut self, ctx: &egui::Context) {
+        let id = Id::new("toast_entrance");
+        let key = self.state.status_banner.as_ref().map(Id::new);
+        let enter = transition_progress(ctx, id, key, 0.16);
         let Some((is_err, msg)) = self.state.status_banner.clone() else {
             return;
         };
@@ -93,8 +174,9 @@ impl LauncherApp {
         let border = if is_err { DANGER } else { BORDER_SUBTLE };
         egui::Area::new(Id::new("status_toast"))
             .order(Order::Foreground)
-            .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0])
+            .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0 + 8. * (1. - enter)])
             .show(ctx, |ui| {
+                ui.set_opacity(0.5 + 0.5 * enter);
                 Frame::none()
                     .fill(BG_ELEVATED)
                     .stroke(Stroke::new(LINE, border))
@@ -177,29 +259,36 @@ impl LauncherApp {
                                 )
                             });
                             let p = ui.painter();
-                            if selected || response.hovered() {
-                                p.rect_filled(
-                                    r,
-                                    RADIUS,
-                                    if selected { BG_ELEVATED } else { BG_CARD },
-                                );
-                            }
+                            let hover = ui.ctx().animate_bool_with_time(
+                                response.id.with("hover"),
+                                response.hovered(),
+                                0.12,
+                            );
+                            let active = ui.ctx().animate_bool_with_time(
+                                response.id.with("active"),
+                                selected,
+                                0.16,
+                            );
+                            let pressure = press(&response);
+                            let bg =
+                                lerp_color(BG_CARD.linear_multiply(hover), BG_ELEVATED, active);
+                            p.rect_filled(
+                                r.shrink(pressure * 1.5),
+                                RADIUS,
+                                lerp_color(bg, SECONDARY, pressure * 0.18),
+                            );
                             if response.has_focus() {
                                 p.rect_stroke(r, RADIUS, Stroke::new(LINE, PRIMARY));
                             }
                             if selected {
                                 active_pill = Some((r.left() + XS, r.center().y));
                             }
-                            let fg = if selected || response.hovered() {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_MUTED
-                            };
+                            let fg = lerp_color(TEXT_MUTED, TEXT_PRIMARY, active.max(hover));
                             icons::navigation(
                                 p,
                                 r.left_center() + vec2(XL, 0.),
                                 tab,
-                                if selected { ACCENT } else { fg },
+                                lerp_color(fg, ACCENT, active),
                             );
                             p.text(
                                 r.left_center() + vec2(TARGET, 0.),
@@ -309,9 +398,9 @@ impl LauncherApp {
         match tab {
             NavTab::Apps => views::apps::render(ui, &mut self.state),
             NavTab::PlayStore => views::playstore::render(ui, &mut self.state),
+            NavTab::Images => views::images::render(ui, &mut self.state),
             NavTab::Runtime => views::runtime::render(ui, &mut self.state),
             NavTab::Root | NavTab::Modules => views::root::render(ui, &mut self.state),
-            NavTab::Installer => views::installer::render(ui, &mut self.state),
             NavTab::Profiles => views::profiles::render(ui, &mut self.state),
             NavTab::Diagnostics => views::diagnostics::render(ui, &mut self.state),
             NavTab::Recovery => views::recovery::render(ui, &mut self.state),
@@ -322,6 +411,9 @@ impl LauncherApp {
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_android(ctx);
+        self.state.poll_package(ctx);
+        self.state.poll_pms_sync(ctx);
+        self.state.poll_image_job(ctx);
         if !self.theme_applied {
             theme::apply_linear_theme(ctx);
             self.theme_applied = true;
@@ -329,45 +421,44 @@ impl eframe::App for LauncherApp {
             return;
         }
 
-        if self.smoke.enabled && self.smoke.verify_views && self.view_step < NavTab::ALL.len() {
-            self.state.active_tab = NavTab::ALL[self.view_step];
+        if self.smoke.enabled && self.smoke.verify_views {
+            if self.view_step < NavTab::ALL.len() {
+                self.state.active_tab = NavTab::ALL[self.view_step];
+            }
+            if self.view_step == 1 {
+                self.state.open_webui("smoke");
+            }
         }
 
         self.render_top_header(ctx);
         self.render_sidebar(ctx);
 
+        let tab = self.state.active_tab;
         CentralPanel::default()
-            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin {
-                right: MD,
-                bottom: MD,
-                ..Default::default()
+            .frame(Frame::none().fill(BG_BASE).inner_margin(if tab == NavTab::PlayStore {
+                Margin::ZERO
+            } else {
+                Margin {
+                    right: MD,
+                    bottom: MD,
+                    ..Default::default()
+                }
             }))
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
                 ui.painter().rect_filled(panel, OUTER, BG_BASE);
                 let margin = if panel.width() > XL * 32. { XXL } else { LG };
                 let transition_id = Id::new("active_tab_transition");
-                let tab = self.state.active_tab;
                 let eased = if self.smoke.enabled {
                     1.0
                 } else {
-                    const DURATION: f64 = 0.18;
-                    let now = ctx.input(|i| i.time);
-                    let start = ctx.data_mut(|d| {
-                        let entry = d
-                            .get_temp_mut_or_insert_with(transition_id, || (tab, now - DURATION));
-                        if entry.0 != tab {
-                            *entry = (tab, now);
-                        }
-                        entry.1
-                    });
-                    let elapsed = (now - start).max(0.0);
-                    let t = (elapsed / DURATION) as f32;
-                    if t < 1.0 {
-                        ctx.request_repaint();
-                    }
-                    theme::ease_out_cubic(t)
+                    transition_progress(ctx, transition_id, tab, 0.18)
                 };
+                if tab == NavTab::PlayStore {
+                    // The embedded display owns the whole panel, edge to edge.
+                    self.render_active_view(ui);
+                    return;
+                }
                 Frame::none().inner_margin(margin).show(ui, |ui| {
                     ScrollArea::vertical()
                         .id_salt(tab.label())
@@ -383,6 +474,7 @@ impl eframe::App for LauncherApp {
                 });
             });
 
+        self.render_webui(ctx);
         self.render_live_su_modal(ctx);
         self.render_status_toast(ctx);
 
@@ -393,6 +485,7 @@ impl eframe::App for LauncherApp {
                 self.view_step += 1;
                 if self.view_step >= NavTab::ALL.len()
                     && self.rendered_views.len() == NavTab::ALL.len()
+                    && self.webui_rendered
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {

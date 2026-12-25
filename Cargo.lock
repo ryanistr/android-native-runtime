@@ -1411,6 +1411,8 @@ dependencies = [
  "binary-translator",
  "chrono",
  "eframe",
+ "egui_glow",
+ "glow 0.14.2",
  "graphics-bridge",
  "image",
  "input-bridge",

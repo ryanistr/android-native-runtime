@@ -2,7 +2,7 @@
 Type=Application
 Name=Android Native Runtime
 GenericName=Android Compatibility Runtime
-Comment=Manage a local APK library and inspect experimental runtime tools
+Comment=Local Android runtime, embedded Play Store and app library
 Exec=/usr/bin/anr-launcher
 Icon=anr-launcher
 Categories=System;

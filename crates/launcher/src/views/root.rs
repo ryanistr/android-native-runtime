@@ -133,4 +133,6 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     }
 
     crate::views::modules::render_modules_section(ui, state);
+    ui.add_space(theme::LG);
+    crate::views::installer::render(ui, state);
 }

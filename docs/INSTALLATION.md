@@ -1,35 +1,94 @@
-# Install the host development preview
+# Install Android Native Runtime
 
-The native library and CLI are usable. Android boot, service registration, live root and Play are unavailable. The install script compiles pinned development sources. Allow several GiB of disk and network access for Cargo. It never invokes sudo or changes the kernel.
+The installer creates a per-user desktop application entry, launcher, CLI and
+supporting runtime binaries. It never invokes `sudo` and never changes kernel
+settings. Application data and Android images stay under the standard user
+data directory across upgrades and uninstalls.
 
 ## Prerequisites
 
-Use a regular Linux x86-64 desktop user, Rust stable with Cargo, a compiler and linker, Git, curl, CA certificates, pkg-config, SQLite and SDL3 development files (`sqlite3.pc`/`sdl3.pc`), desktop-file-utils, Java, Android build tools (aapt and apksigner), slirp4netns (guest networking), and working desktop libraries. `scripts/test_install.sh` runs the launcher smoke test under nested headless `kwin_wayland --virtual`, or under `xvfb-run` when KWin is unavailable. See [Debian dependencies](../README.md#reproduce-the-host-checks). Install prerequisites through trusted package sources. The script checks availability and reports missing dependencies. It does not install system packages automatically.
+Use a regular Linux x86-64 desktop user. The host needs:
 
-| Host | Status |
-|---|---|
-| Debian 13 x86-64 | Tested with development tools already provisioned and a temporary home |
-| Ubuntu | Unverified. Check Debian package names against the release. |
-| Arch Linux | Unverified. Check base-devel, sqlite, jre-openjdk and official Android build tools. |
-| Fedora | Unverified. Check gcc, sqlite-devel, pkgconf-pkg-config, OpenJDK and official Android build tools. |
+- Rust stable with Cargo, a C compiler/linker, `pkg-config`, and SQLite and SDL3
+  development files (`sqlite3.pc` and `sdl3.pc`) to build from source.
+- `curl`, `tar`, `sha256sum`, `git` and `desktop-file-validate` for installation
+  and desktop-entry validation.
+- Runtime guest support: `slirp4netns` for guest networking, `pkexec` with a
+  polkit agent for the one-time read-only image mount authorization, Android
+  build tools (`aapt`, `apksigner`) and Java for APK inspection, and the desktop
+  GL/Wayland libraries used by the launcher and game windows.
 
-## Inspect before running
+On Debian 13 a practical set is:
 
 ```sh
-curl -fsSLo install.sh https://raw.githubusercontent.com/ryanistr/android-native-runtime/main/install.sh
-less install.sh
-bash install.sh --check
-bash install.sh
+sudo apt-get install curl ca-certificates build-essential pkg-config \
+  libsqlite3-dev libgl1 libegl1 libgles2 libwayland-client0 libxkbcommon0 \
+  desktop-file-utils apksigner aapt default-jre-headless slirp4netns pkexec \
+  policykit-1-gnome
 ```
 
-For a trusted checkout use the tracked install.sh directly. The shorter command executes whatever is currently on main. Review changes before using it.
+Install a current stable Rust toolchain through [rustup](https://rustup.rs/) if
+needed. Packages vary by distribution; Arch, Fedora, and Ubuntu names are not
+pinned here.
+
+## One-line install (no manual clone)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ryanistr/android-native-runtime/main/install.sh | bash
 ```
 
-The script verifies a pinned Git object ID, builds with Cargo.lock and records local checksums for subsequent checks. This detects local file changes but does not authenticate the script itself or a signed binary release. No signed releases are offered here. The pin may lag main. Use the README build to test an exact checkout.
+The script copies a source archive of the repository into a temporary build
+directory, builds release binaries with `Cargo.lock`, and installs them under
+`~/.local/lib/android-native-runtime/<version>` with links in `~/.local/bin`
+and the standard XDG application/icon directories. It does not require a Git
+checkout on the destination machine. To install a specific revision or archive,
+set `ANR_INSTALL_REF=<branch-or-commit>` or `ANR_INSTALL_SOURCE_URL=<url>`.
 
-Launch `~/.local/bin/anr-launcher` or the desktop entry. Run `~/.local/bin/anr --json runtime status` to see the local blocker. A missing render node or Binder filesystem can also block future Android use. Installing the host tools cannot resolve those conditions.
+When run from a checkout, the same script installs that checkout directly,
+including local changes:
 
-Rerun the script for updates. It checks existing files before switching the user-local version link and refuses unrelated entry points. With the inspected script run `bash install.sh --uninstall` to remove managed links and the dedicated program directory under ~/.local/lib/android-native-runtime. Keep application data separate. The default ~/.local/share/android-native-runtime data directory is preserved. Custom XDG application menu locations and unusual home path characters are unsupported.
+```sh
+bash install.sh            # build and install this checkout for the current user
+bash install.sh --check    # inspect host and dependency readiness only
+bash install.sh --uninstall
+```
+
+The existing-install path is checksum-verified before it is switched; modifying
+files in an installed version makes the next install stop with an error rather
+than silently replacing them. Remove the reported version directory and rerun.
+Uninstall removes the launcher entry and managed binaries but preserves
+`~/.local/share/android-native-runtime` (or `$XDG_DATA_HOME/android-native-runtime`).
+If `slirp4netns` is installed in a private prefix (not on the desktop PATH), set
+`ANR_RUNTIME_TOOLS_DIR` to that prefix (`bin/slirp4netns` + `lib/`) while running
+the installer; the generated desktop launcher wrapper records it.
+
+## First launch
+
+Open **Android Native Runtime** from your desktop application launcher, or run
+`~/.local/bin/anr-launcher`. The launcher starts on the **Images** tab when no
+active runtime image is loaded:
+
+- **Import** a local image pair (`system.img`, `vendor.img` and `manifest.json`)
+  or a generation folder.
+- **Download** a release image pair from the configured HTTPS release base if
+  assets are published there.
+- **Activate** a verified generation and start Android. The first boot needs the
+  read-only loop mounts prepared once through the administrator prompt; later
+  boots reuse the installed mount helper without prompting. The host must
+  provide the read-only images under image generations you are authorized to
+  use; no proprietary or Google images are distributed by this repository.
+
+The launcher reports readiness in the header and on the Runtime/Images tabs.
+Once Android is ready, installs performed in the embedded Play Store appear in
+the App list automatically (with a manual Refresh control if needed), and
+launching a game from Play Store opens it in its own native window while the
+Play Store stays available in the launcher. Close an app window to end only that
+app session.
+
+## Host checks
+
+See [README](../README.md#reproduce-the-host-checks) and run the offline
+workspace checks. `scripts/test_install.sh` exercises user-level install,
+reinstall, tamper rejection, uninstall and the launcher smoke test in a
+disposable HOME with nested headless KWin. Image-specific behavior is covered by
+[PROVISIONING.md](PROVISIONING.md).

@@ -85,6 +85,14 @@ static int android_key(SDL_Keycode key) {
     }
 }
 
+static int to_guest(int value, int window, int frame) {
+    if (window <= 0 || frame <= 0) return value;
+    long scaled = (long)value * (long)frame / (long)window;
+    if (scaled < 0) scaled = 0;
+    if (scaled >= frame) scaled = frame - 1;
+    return (int)scaled;
+}
+
 int anr_window_main(int argc, char **argv) {
     if (argc != 3) return 2;
     signal(SIGPIPE, SIG_IGN);
@@ -104,7 +112,6 @@ int anr_window_main(int argc, char **argv) {
     SDL_SetWindowMaximumSize(window, 4096, 4096);
     SDL_Texture *texture = NULL;
     int w = 800, h = 600, fw = 0, fh = 0;
-    uint64_t resize_at = 0;
     bool pressed = false;
     int64_t started = SDL_GetTicks();
     uint64_t frames = 0, bytes_billed = 0;
@@ -121,7 +128,6 @@ int anr_window_main(int argc, char **argv) {
                 case SDL_EVENT_WINDOW_RESIZED:
                     w = e.window.data1;
                     h = e.window.data2;
-                    resize_at = SDL_GetTicks() + 45;
                     break;
                 case SDL_EVENT_KEY_DOWN:
                 case SDL_EVENT_KEY_UP: {
@@ -133,20 +139,16 @@ int anr_window_main(int argc, char **argv) {
                 case SDL_EVENT_MOUSE_BUTTON_UP:
                     if (e.button.button != SDL_BUTTON_LEFT) break;
                     pressed = e.button.down;
-                    if (!command(!pressed, e.button.x, e.button.y)) goto fail;
+                    if (!command(!pressed,
+                                 to_guest(e.button.x, w, fw),
+                                 to_guest(e.button.y, h, fh))) goto fail;
                     break;
                 case SDL_EVENT_MOUSE_MOTION:
-                    if (pressed && !command(2, e.motion.x, e.motion.y)) goto fail;
+                    if (pressed && !command(2,
+                                            to_guest(e.motion.x, w, fw),
+                                            to_guest(e.motion.y, h, fh))) goto fail;
                     break;
             }
-        }
-        if (resize_at && SDL_GetTicks() >= resize_at) {
-            resize_at = 0;
-            if (w < 128) w = 128;
-            if (h < 128) h = 128;
-            if (w > 4096) w = 4096;
-            if (h > 4096) h = 4096;
-            if (!command(3, w, h)) goto fail;
         }
         int ready = poll(&stream, 1, 16);
         if (ready < 0) {

@@ -89,10 +89,31 @@ for n in binder hwbinder vndbinder; do
     bind_file "$root/dev/binderfs/$n" "dev/$n"
 done
 for n in null zero random urandom; do bind_file "/dev/$n" "dev/$n"; done
+bind_file /dev/fuse dev/fuse
 bind_file /dev/null dev/kmsg
 bind_file /dev/null dev/console
 bind_file /dev/dri/renderD128 dev/dri/renderD128
 bind_file "$display" run/user/1000/wayland-0
+if [ -n "${rootsvc_socket:-}" ] && [ -S "$rootsvc_socket" ]; then
+    mkdir -p "$root/dev/anr"
+    bind_file "$rootsvc_socket" dev/anr/rootsvc-host.sock
+fi
+if [ -n "${storage_mounts:-}" ]; then
+    printf '%s\n' "$storage_mounts" | while IFS='	' read -r type pkg src; do
+        [ -n "$pkg" ] && [ -n "$src" ] || continue
+        if [ "$type" = internal ]; then
+            target="$root/data/.anr-game-storage/$pkg"
+            mkdir -p "$target"
+            mount --bind "$src" "$target"
+            continue
+        fi
+        for kind in data obb; do
+            target="$root/data/media/0/Android/$kind/$pkg"
+            mkdir -p "$target"
+            mount --bind "$src" "$target"
+        done
+    done
+fi
 mount -t devpts devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 "$root/dev/pts"
 mount -t proc proc -o nosuid,nodev,noexec "$root/proc"
 mount -t sysfs sysfs -o ro,nosuid,noexec,nodev "$root/sys"

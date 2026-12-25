@@ -2,7 +2,8 @@
 use crate::{PackageError, PackageManager};
 use application_storage::{db::StateDb, layout::StorageLayout};
 use runtime_core::guest::display::{
-    spawn_presenter, start_display, DisplayError, DisplaySession, DEFAULT_HEIGHT, DEFAULT_WIDTH,
+    spawn_presenter, start_display_for_window, DisplayError, DisplaySession, DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
 };
 
 fn display_error(error: DisplayError) -> PackageError {
@@ -51,7 +52,7 @@ impl PackageManager {
                 "Active Android guest belongs to another profile.".into(),
             ));
         }
-        let session = start_display(&runtime, package, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        let session = start_display_for_window(&runtime, package, DEFAULT_WIDTH, DEFAULT_HEIGHT)
             .map_err(display_error)?;
         if let Err(error) = spawn_presenter(&runtime, &session, false) {
             if let Err(stop) = runtime_core::guest::display::stop_display(&runtime, &session.session) {

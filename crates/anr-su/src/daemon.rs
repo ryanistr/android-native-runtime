@@ -111,6 +111,7 @@ pub struct RootSvcDaemon {
     upstream_path: PathBuf,
     listener: UnixListener,
     allowed_uid: Option<u32>,
+    packages_list: PathBuf,
     shutdown: Arc<AtomicBool>,
     active_conns: Arc<AtomicUsize>,
 }
@@ -127,7 +128,7 @@ impl RootSvcDaemon {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
                 if parent != Path::new("/tmp") && parent != Path::new("/var/tmp") {
-                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o711));
                 }
             }
         }
@@ -136,7 +137,7 @@ impl RootSvcDaemon {
         }
 
         let listener = UnixListener::bind(&listen_path)?;
-        fs::set_permissions(&listen_path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&listen_path, fs::Permissions::from_mode(0o666))?;
         listener.set_nonblocking(true)?;
 
         let current_uid = unsafe { libc::geteuid() };
@@ -146,6 +147,7 @@ impl RootSvcDaemon {
             upstream_path,
             listener,
             allowed_uid: Some(current_uid),
+            packages_list: PathBuf::from("/data/system/packages.list"),
             shutdown: Arc::new(AtomicBool::new(false)),
             active_conns: Arc::new(AtomicUsize::new(0)),
         })
@@ -154,6 +156,12 @@ impl RootSvcDaemon {
     /// Overrides the allowed peer UID check (or `None` to allow any container UID `0..=65535`).
     pub fn with_allowed_uid(mut self, uid: Option<u32>) -> Self {
         self.allowed_uid = uid;
+        self
+    }
+
+    /// Overrides the Android package list used to bind a peer UID to its package.
+    pub fn with_packages_list(mut self, path: impl Into<PathBuf>) -> Self {
+        self.packages_list = path.into();
         self
     }
 
@@ -184,10 +192,16 @@ impl RootSvcDaemon {
                     let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
                     let upstream = self.upstream_path.clone();
                     let allowed_uid = self.allowed_uid;
+                    let packages_list = self.packages_list.clone();
                     let guard = ActiveConnGuard(Arc::clone(&self.active_conns));
                     thread::spawn(move || {
                         let _guard = guard;
-                        let _ = handle_daemon_connection(stream, &upstream, allowed_uid);
+                        let _ = handle_daemon_connection(
+                            stream,
+                            &upstream,
+                            allowed_uid,
+                            &packages_list,
+                        );
                     });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -217,6 +231,7 @@ fn handle_daemon_connection(
     mut stream: UnixStream,
     upstream_path: &Path,
     allowed_uid: Option<u32>,
+    packages_list: &Path,
 ) -> Result<(), AnrSuError> {
     let creds = read_peer_credentials(&stream)?;
     if let Some(expected_uid) = allowed_uid {
@@ -267,6 +282,9 @@ fn handle_daemon_connection(
         }
 
         let response = match decode_line::<JsonRpcRequest>(trimmed) {
+            Ok(req) if req.method == "su.exec" => {
+                execute_request(&client, &req, creds, packages_list)
+            }
             Ok(mut req) => {
                 if matches!(req.parsed_method(), Ok(RpcMethod::SuAuthorize))
                     && (allowed_uid.is_none() || creds.uid != host_euid)
@@ -319,4 +337,105 @@ fn handle_daemon_connection(
     }
 
     Ok(())
+}
+
+/// Runs a command as the daemon's root user after the host policy allows the
+/// peer UID's package. The package is resolved from `packages.list`, never from
+/// the request, so an app cannot claim another package's policy.
+fn execute_request(
+    client: &SuClient,
+    req: &JsonRpcRequest,
+    creds: PeerCredentials,
+    packages_list: &Path,
+) -> JsonRpcResponse {
+    let command = req
+        .params
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let profile = req
+        .params
+        .get("profile_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("rooted");
+    if command.is_empty() || command.len() > 64 * 1024 {
+        return JsonRpcResponse::err(req.id.clone(), -32602, "invalid command", None);
+    }
+    let package = match package_for_uid(packages_list, creds.uid) {
+        Some(package) => package,
+        None if creds.uid == 0 => "com.android.shell".to_string(),
+        None => {
+            return JsonRpcResponse::ok(
+                req.id.clone(),
+                serde_json::json!({
+                    "allowed": false,
+                    "reason": format!("no package for uid {}", creds.uid),
+                }),
+            )
+        }
+    };
+    let authorize = SuAuthorizeRequest {
+        profile_id: profile.to_string(),
+        package_name: package.clone(),
+        uid: creds.uid,
+        command: command.to_string(),
+    };
+    let allowed = match client.authorize(&authorize) {
+        Ok(response) => response.allowed,
+        Err(error) if creds.uid == 0 => {
+            eprintln!("su.exec: guest root caller (upstream unavailable: {error})");
+            true
+        }
+        Err(error) => {
+            return JsonRpcResponse::err(
+                req.id.clone(),
+                -32006,
+                format!("upstream rootsvc unreachable: {error}"),
+                None,
+            )
+        }
+    };
+    if !allowed {
+        return JsonRpcResponse::ok(
+            req.id.clone(),
+            serde_json::json!({"allowed": false, "reason": "root policy denied"}),
+        );
+    }
+    match std::process::Command::new(shell())
+        .args(["-c", command])
+        .output()
+    {
+        Ok(output) => JsonRpcResponse::ok(
+            req.id.clone(),
+            serde_json::json!({
+                "allowed": true,
+                "code": output.status.code().unwrap_or(-1),
+                "stdout": String::from_utf8_lossy(&output.stdout),
+                "stderr": String::from_utf8_lossy(&output.stderr),
+            }),
+        ),
+        Err(error) => JsonRpcResponse::ok(
+            req.id.clone(),
+            serde_json::json!({"allowed": true, "code": -1, "stdout": "", "stderr": error.to_string()}),
+        ),
+    }
+}
+
+fn shell() -> &'static Path {
+    let android = Path::new("/system/bin/sh");
+    if android.exists() {
+        android
+    } else {
+        Path::new("/bin/sh")
+    }
+}
+
+/// Maps an Android UID to its package using `/data/system/packages.list`.
+fn package_for_uid(packages_list: &Path, uid: u32) -> Option<String> {
+    let text = fs::read_to_string(packages_list).ok()?;
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let package = fields.next()?;
+        (fields.next()?.parse::<u32>().ok()? == uid).then(|| package.to_string())
+    })
 }

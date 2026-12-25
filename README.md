@@ -2,7 +2,7 @@
 
 **Experimental Linux x86-64 host tools. ANR cannot boot Android or run games yet.** The goal is a standalone compatibility runtime that owns a shared Android userspace, translates ARM64 locally and presents accelerated desktop windows. See the [source audit](docs/EXECUTION_AUDIT.md), [current readiness](docs/READINESS.md) and [local execution decision](docs/adr/ADR-0006-local-runtime.md).
 
-The CLI can stage [pinned filesystem images](docs/PROVISIONING.md), import signed APKs into a local library and manage host policy. The egui launcher displays supported raster APK icons with a fallback, tiles or a vertical list, and named local profiles. Sharing grants library visibility only. An Android user, Google login, game save isolation and live Package Manager transactions all require further work. The old external launch path and device bindings are retired. Legacy grants do not transfer.
+The CLI and launcher Images tab stage, select, unload, import and release-download [pinned filesystem images](docs/PROVISIONING.md) and automatically prepare their idmapped mounts on boot; the CLI also imports signed APKs into a local library and manages host policy. The egui launcher displays supported raster APK icons with a fallback, tiles or a vertical list, and named local profiles. Sharing grants library visibility only. An Android user, Google login, game save isolation and live Package Manager transactions all require further work. The old external launch path and device bindings are retired. Legacy grants do not transfer.
 
 ## Reproduce the host checks
 

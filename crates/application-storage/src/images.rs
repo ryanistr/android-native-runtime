@@ -199,6 +199,61 @@ mod tests {
         let err = mark_active_healthy(root, &id2).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
+
+    #[test]
+    fn local_import_lists_and_deactivates_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = tempfile::tempdir().unwrap();
+        let make = |salt: u8| {
+            let mut buf = vec![salt; 4096];
+            buf[1028..1032].copy_from_slice(&1u32.to_le_bytes());
+            buf[1048..1052].copy_from_slice(&0u32.to_le_bytes());
+            buf[1080..1082].copy_from_slice(&[0x53, 0xef]);
+            fs::write(src.path().join("system.img"), &buf).unwrap();
+            let sys = format!("{:x}", Sha256::digest(&buf));
+            buf[0] = salt.wrapping_add(9);
+            fs::write(src.path().join("vendor.img"), &buf).unwrap();
+            let ven = format!("{:x}", Sha256::digest(&buf));
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "format": 1,
+                "arch": "x86_64",
+                "system_sha256": sys,
+                "vendor_sha256": ven,
+            }))
+            .unwrap();
+            fs::write(src.path().join("manifest.json"), &manifest).unwrap();
+            format!("{:x}", Sha256::digest(&manifest))
+        };
+        let id1 = make(1);
+        assert_eq!(manifest_id(src.path()).unwrap(), id1);
+        let imported = import_local(root, src.path()).unwrap();
+        assert_eq!(imported, id1);
+        let id2 = make(2);
+        assert_eq!(import_local(root, src.path()).unwrap(), id2);
+        let mut listed = generations(root).unwrap();
+        listed.sort();
+        let mut expect = vec![id1.clone(), id2];
+        expect.sort();
+        assert_eq!(listed, expect);
+        set_active(root, &id1).unwrap();
+        deactivate(root).unwrap();
+        assert_eq!(read_active(root).unwrap(), None);
+        deactivate(root).unwrap();
+    }
+
+    #[test]
+    fn release_fetch_rejects_insecure_or_ambiguous_bases() {
+        let dir = tempfile::tempdir().unwrap();
+        for base in [
+            "http://example.com/images",
+            "https://user:pw@example.com/images",
+            "https://example.com/images?token=1",
+            "https://example.com/images#frag",
+        ] {
+            assert!(fetch_release(dir.path(), base, |_, _| {}).is_err(), "{base}");
+        }
+    }
 }
 
 fn require(ok: bool, msg: &str) -> io::Result<()> {
@@ -335,6 +390,68 @@ pub fn stage(root: &Path, src: &Path, id: &str) -> io::Result<()> {
     File::open(root)?.sync_all()
 }
 
+/// Computes the generation id (SHA-256 of manifest.json bytes) for a local
+/// image directory after validating the manifest schema and image headers.
+pub fn manifest_id(src: &Path) -> io::Result<String> {
+    directory(src)?;
+    let mut data = Vec::new();
+    regular(&src.join("manifest.json"))?
+        .take(16385)
+        .read_to_end(&mut data)?;
+    require(data.len() <= 16384, "oversized manifest")?;
+    let id = format!("{:x}", Sha256::digest(&data));
+    read_manifest(src, &id)?;
+    Ok(id)
+}
+
+/// Stages a local pair (system.img, vendor.img, manifest.json) without an
+/// out-of-band pin; the id is derived from the validated manifest.
+pub fn import_local(root: &Path, src: &Path) -> io::Result<String> {
+    let id = manifest_id(src)?;
+    stage(root, src, &id)?;
+    Ok(id)
+}
+
+/// Removes the active generation pointer without deleting staged files.
+pub fn deactivate(root: &Path) -> io::Result<()> {
+    directory(root)?;
+    let path = root.join(ACTIVE_POINTER);
+    match path.symlink_metadata() {
+        Ok(meta) => {
+            require(meta.file_type().is_file(), "active pointer is not a regular file")?;
+            fs::remove_file(&path)?;
+            File::open(root)?.sync_all()?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Lists staged generation directory names (lowercase SHA-256).
+pub fn generations(root: &Path) -> io::Result<Vec<String>> {
+    if !root.try_exists()? {
+        return Ok(Vec::new());
+    }
+    directory(root)?;
+    let mut ids = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if digest(&name).is_ok() && entry.path().join("manifest.json").is_file() {
+            ids.push(name);
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 // A transport for developer-supplied, independently pinned image sets.
 // No redirects, curl configuration files or manifest-provided paths.
 fn download(
@@ -342,6 +459,17 @@ fn download(
     name: &str,
     dir: &Path,
     limit: u64,
+    progress: &mut impl FnMut(&str, u64),
+) -> io::Result<()> {
+    download_inner(base, name, dir, limit, false, progress)
+}
+
+fn download_inner(
+    base: &str,
+    name: &str,
+    dir: &Path,
+    limit: u64,
+    allow_redirects: bool,
     progress: &mut impl FnMut(&str, u64),
 ) -> io::Result<()> {
     use std::process::{Command, Stdio};
@@ -354,7 +482,7 @@ fn download(
             "--globoff",
             "--location",
             "--max-redirs",
-            "0",
+            if allow_redirects { "5" } else { "0" },
             "--fail",
             "--silent",
             "--connect-timeout",
@@ -407,13 +535,7 @@ fn download(
     Ok(())
 }
 
-pub fn fetch(
-    root: &Path,
-    base: &str,
-    id: &str,
-    mut progress: impl FnMut(&str, u64),
-) -> io::Result<()> {
-    digest(id)?;
+fn validate_https_base(base: &str) -> io::Result<&str> {
     let base = base.trim_end_matches('/');
     let host = base
         .strip_prefix("https://")
@@ -427,6 +549,17 @@ pub fn fetch(
             && !base.chars().any(|c| c.is_whitespace() || c.is_control()),
         "expected HTTPS directory without credentials, query or fragment",
     )?;
+    Ok(base)
+}
+
+pub fn fetch(
+    root: &Path,
+    base: &str,
+    id: &str,
+    mut progress: impl FnMut(&str, u64),
+) -> io::Result<()> {
+    digest(id)?;
+    let base = validate_https_base(base)?;
     fs::create_dir_all(root)?;
     directory(root)?;
     if root.join(id).try_exists()? {
@@ -450,4 +583,50 @@ pub fn fetch(
     File::open(dir)?.sync_all()?;
     fs::rename(dir, root.join(id))?;
     File::open(root)?.sync_all()
+}
+
+/// Fetches an image generation from a release/asset directory where
+/// manifest.json, system.img and vendor.img live side by side. GitHub release
+/// asset URLs redirect to their storage host, so HTTPS redirects are allowed
+/// here (the manifest itself supplies the image hashes and its own SHA-256 is
+/// the generation id). Embedded credentials, query strings, fragments and
+/// non-HTTPS URLs remain rejected.
+pub fn fetch_release(
+    root: &Path,
+    base: &str,
+    mut progress: impl FnMut(&str, u64),
+) -> io::Result<String> {
+    let base = validate_https_base(base)?;
+    fs::create_dir_all(root)?;
+    directory(root)?;
+    let tmp = tempfile::tempdir_in(root)?;
+    let dir = tmp.path();
+    download_inner(base, "manifest.json", dir, 16384, true, &mut progress)?;
+    let mut data = Vec::new();
+    regular(&dir.join("manifest.json"))?
+        .take(16385)
+        .read_to_end(&mut data)?;
+    require(data.len() <= 16384, "oversized manifest")?;
+    let id = format!("{:x}", Sha256::digest(&data));
+    digest(&id)?;
+    let (manifest, _) = read_manifest(dir, &id)?;
+    for (name, expected) in [
+        ("system.img", manifest.system_sha256),
+        ("vendor.img", manifest.vendor_sha256),
+    ] {
+        download_inner(base, name, dir, 16 << 30, true, &mut progress)?;
+        let path = dir.join(name);
+        image(&path, &expected, None)
+            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+        seal(regular(&path)?)?;
+    }
+    seal(regular(&dir.join("manifest.json"))?)?;
+    File::open(dir)?.sync_all()?;
+    if root.join(&id).try_exists()? {
+        verify(root, &id)?;
+    } else {
+        fs::rename(dir, root.join(&id))?;
+        File::open(root)?.sync_all()?;
+    }
+    Ok(id)
 }

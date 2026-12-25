@@ -251,7 +251,84 @@ fn t5_c01_anr_su_rejects_no_sandbox_and_uid_spoof() {
 }
 
 #[test]
-fn t5_m03_daemon_uds_parent_dir_is_0700() {
+fn su_exec_runs_through_the_daemon_after_policy_allow() {
+    let dir = TempDir::new().unwrap();
+    let upstream_sock = dir.path().join("host-rootsvc.sock");
+    let container_sock = dir.path().join("container-rootsvc.sock");
+    let packages = dir.path().join("packages.list");
+    let uid = unsafe { libc::geteuid() };
+    std::fs::write(&packages, format!("com.allowed.app {uid} 0 /data/user/0/com.allowed.app\n"))
+        .unwrap();
+
+    let upstream_listener = UnixListener::bind(&upstream_sock).unwrap();
+    upstream_listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let upstream = thread::spawn(move || {
+        while !thread_stop.load(Ordering::SeqCst) {
+            match upstream_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() > 0 {
+                        let req: JsonRpcRequest = decode_line(&line).unwrap();
+                        let auth: SuAuthorizeRequest =
+                            serde_json::from_value(req.params).unwrap();
+                        let allowed = auth.package_name == "com.allowed.app";
+                        let payload = SuAuthorizeResponse {
+                            allowed,
+                            decision: if allowed { "allow" } else { "deny" }.into(),
+                            reason: if allowed { "approved" } else { "denied" }.into(),
+                        };
+                        let resp = JsonRpcResponse::ok_typed(req.id, &payload).unwrap();
+                        stream.write_all(encode_line(&resp).unwrap().as_bytes()).unwrap();
+                        stream.flush().unwrap();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let daemon = RootSvcDaemon::bind(&container_sock, &upstream_sock)
+        .unwrap()
+        .with_packages_list(&packages);
+    let (daemon_stop, daemon_handle) = daemon.spawn();
+
+    let mut stream = UnixStream::connect(&container_sock).unwrap();
+    let request = JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: runtime_core::proto::RpcId::Number(7),
+        method: "su.exec".into(),
+        params: serde_json::json!({"command": "echo hello-from-daemon", "profile_id": "rooted"}),
+    };
+    stream.write_all(encode_line(&request).unwrap().as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let response: JsonRpcResponse = decode_line(&line).unwrap();
+    let result = response.result.unwrap();
+    assert_eq!(result.get("allowed").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(result.get("code").and_then(|v| v.as_i64()), Some(0));
+    assert!(result
+        .get("stdout")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("hello-from-daemon"));
+
+    daemon_stop.store(true, Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    let _ = daemon_handle.join();
+    let _ = upstream.join();
+}
+
+#[test]
+fn t5_m03_daemon_uds_is_reachable_by_apps() {
     let dir = TempDir::new().unwrap();
     let sock_dir = dir.path().join("daemon_uds");
     let listen_sock = sock_dir.join("rootsvc.sock");
@@ -259,9 +336,10 @@ fn t5_m03_daemon_uds_parent_dir_is_0700() {
     let _daemon = RootSvcDaemon::bind(&listen_sock, &upstream_sock).unwrap();
 
     use std::os::unix::fs::PermissionsExt;
+    // Any guest app may connect; the daemon enforces per-app root policy.
     let dir_mode = std::fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
-    assert_eq!(dir_mode, 0o700);
+    assert_eq!(dir_mode, 0o711);
     let sock_mode = std::fs::metadata(&listen_sock).unwrap().permissions().mode() & 0o777;
-    assert_eq!(sock_mode, 0o600);
+    assert_eq!(sock_mode, 0o666);
 }
 

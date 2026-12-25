@@ -9,6 +9,30 @@ use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
 
+#[path = "../../../tests/common/sign.rs"]
+mod sign;
+
+fn demo_apk(dir: &std::path::Path, package: &str) -> std::path::PathBuf {
+    let apk_path = dir.join(format!("{package}.apk"));
+    fs::write(
+        &apk_path,
+        build_stored_zip(&[
+            (
+                "AndroidManifest.xml",
+                format!(
+                    r#"<manifest package="{package}" android:versionCode="1" android:versionName="1.0"/>"#
+                )
+                .as_bytes(),
+            ),
+            ("lib/arm64-v8a/libdemo.so", b"ELF-DEMO"),
+            ("META-INF/CERT.RSA", b"DEMO-CERT"),
+        ]),
+    )
+    .unwrap();
+    sign::sign(&apk_path, false);
+    apk_path
+}
+
 fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut cd = Vec::new();
@@ -74,6 +98,104 @@ fn setup_state() -> (TempDir, LauncherState) {
 }
 
 #[test]
+fn quick_click_animates_after_release_without_moving_target() {
+    use eframe::egui::*;
+    let ctx = Context::default();
+    launcher::theme::apply_linear_theme(&ctx);
+    let mut rect = Rect::NOTHING;
+    let mut frame = |time, pressed: Option<bool>| {
+        let pos = pos2(25., 22.);
+        let mut events = vec![Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let output = ctx.run(
+            RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let response = launcher::theme::primary_button(ui, "Launch");
+                    rect = response.rect;
+                });
+            },
+        );
+        let fills: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.contains(pos) && r.rect.width() < 200. => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        (rect, fills)
+    };
+    frame(0., None);
+    frame(0.3, None);
+    frame(0.6, Some(true));
+    frame(0.62, Some(false));
+    let releasing = frame(0.66, None);
+    let settled = frame(1., None);
+    assert_eq!(releasing.0, settled.0);
+    assert_ne!(releasing.1, settled.1);
+    assert_eq!(settled, frame(2., None));
+}
+
+#[test]
+fn game_storage_mapping_is_saved_opened_and_cleared() {
+    use application_storage::game_storage::GameStorageKind;
+    let (tmp, mut state) = setup_state();
+    let root = tmp.path().join("games");
+    state
+        .set_game_storage(
+            "com.example.game",
+            &root,
+            "Example Game",
+            GameStorageKind::External,
+        )
+        .unwrap();
+    assert!(root.join("Example Game").is_dir());
+    let record = state.game_storage("com.example.game").unwrap().unwrap();
+    assert_eq!(record.directory(), root.join("Example Game"));
+    assert_eq!(state.game_storages().unwrap().len(), 1);
+
+    state.clear_game_storage("com.example.game").unwrap();
+    assert!(state.game_storage("com.example.game").unwrap().is_none());
+}
+
+#[test]
+fn dropped_apk_files_are_offered_to_the_import_zone() {
+    use eframe::egui::*;
+    let ctx = Context::default();
+    launcher::theme::apply_linear_theme(&ctx);
+    let apk = std::path::PathBuf::from("/tmp/game.apk");
+    let ignored = std::path::PathBuf::from("/tmp/notes.txt");
+    let mut offered = Vec::new();
+    let _ = ctx.run(
+        RawInput {
+            dropped_files: [apk.clone(), ignored]
+                .into_iter()
+                .map(|path| DroppedFile { path: Some(path), ..Default::default() })
+                .collect(),
+            ..Default::default()
+        },
+        |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                offered = launcher::theme::drop_zone(ui, &["apk"]).unwrap_or_default();
+            });
+        },
+    );
+    assert_eq!(offered, vec![apk]);
+}
+
+#[test]
 fn seeds_profiles_and_covers_all_tabs() {
     let (_tmp, state) = setup_state();
     assert_eq!(NavTab::ALL.len(), 9);
@@ -85,25 +207,24 @@ fn seeds_profiles_and_covers_all_tabs() {
 }
 
 #[test]
+fn play_store_is_hidden_from_the_app_list() {
+    let (tmp, mut state) = setup_state();
+    state
+        .install_app(&[demo_apk(tmp.path(), "com.android.vending")])
+        .unwrap();
+    assert!(state.apps.is_empty());
+
+    state
+        .install_app(&[demo_apk(tmp.path(), "com.example.game")])
+        .unwrap();
+    assert_eq!(state.apps.len(), 1);
+    assert_eq!(state.apps[0].package_name, "com.example.game");
+}
+
+#[test]
 fn imports_but_refuses_launch_without_runtime_then_creates_shortcut_and_removes() {
     let (tmp, mut state) = setup_state();
-    let apk_path = tmp.path().join("demo.apk");
-    fs::write(
-        &apk_path,
-        build_stored_zip(&[
-            (
-                "AndroidManifest.xml",
-                br#"<manifest package="com.anr.launcher.test" android:versionCode="1" android:versionName="1.0"/>"#,
-            ),
-            ("lib/arm64-v8a/libdemo.so", b"ELF-DEMO"),
-            ("META-INF/CERT.RSA", b"DEMO-CERT"),
-        ]),
-    )
-    .unwrap();
-
-    #[path = "../../../tests/common/sign.rs"]
-    mod sign;
-    sign::sign(&apk_path, false);
+    let apk_path = demo_apk(tmp.path(), "com.anr.launcher.test");
     state.install_app(&[apk_path]).unwrap();
     assert_eq!(state.apps.len(), 1);
     assert_eq!(state.apps[0].package_name, "com.anr.launcher.test");

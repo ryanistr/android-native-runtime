@@ -2,88 +2,99 @@ use crate::state::LauncherState;
 use crate::theme;
 use eframe::egui;
 
+const SLIDER_WIDTH: f32 = 240.0;
+
+fn slider_row(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) {
+    ui.label(label);
+    ui.spacing_mut().slider_width = SLIDER_WIDTH;
+    ui.add(slider);
+    ui.end_row();
+}
+
+fn combo_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &str,
+    value: &mut String,
+    options: impl IntoIterator<Item = String>,
+) {
+    ui.label(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.as_str())
+        .width(SLIDER_WIDTH)
+        .show_ui(ui, |ui| {
+            for option in options {
+                ui.selectable_value(value, option.clone(), option);
+            }
+        });
+    ui.end_row();
+}
+
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     theme::heading(
         ui,
         "Performance",
-        "Preferences are saved locally and not applied to Android yet.",
+        "The CPU limit applies on the next Android start; display settings apply to the Play Store tab.",
     );
+    let host = state.host;
 
     theme::card(ui, |ui| {
-        ui.spacing_mut().slider_width =
-            (ui.available_width() - theme::XL * 16.).clamp(theme::XL * 4., theme::XXL * 10.);
         egui::Grid::new("runtime_cfg_grid")
             .num_columns(2)
-            .spacing([theme::XXL, theme::LG])
+            .min_col_width(theme::XL * 5.5)
+            .spacing([theme::XL, theme::LG])
             .show(ui, |ui| {
-                ui.label("CPU Cores");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.cpu_cores, 1..=64));
-                ui.end_row();
-
-                ui.label("Memory (MB)");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.memory_mb, 512..=131072).step_by(512.0));
-                ui.end_row();
-
-                ui.label("Display Resolution");
-                egui::ComboBox::from_id_salt("res_combo")
-                    .selected_text(&state.hw_cfg.resolution)
-                    .show_ui(ui, |ui| {
-                        for res in ["1280x720", "1920x1080", "2560x1440", "3840x2160"] {
-                            ui.selectable_value(&mut state.hw_cfg.resolution, res.to_string(), res);
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("Display DPI");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.dpi, 120..=640).step_by(20.0));
-                ui.end_row();
-
-                ui.label("FPS Limit");
-                ui.add(egui::Slider::new(&mut state.hw_cfg.fps_limit, 15..=240));
-                ui.end_row();
-
-                ui.label("GPU Backend");
-                egui::ComboBox::from_id_salt("gpu_backend_combo")
-                    .selected_text(&state.hw_cfg.gpu_backend)
-                    .show_ui(ui, |ui| {
-                        for b in ["vulkan", "gles", "software_mesa"] {
-                            ui.selectable_value(&mut state.hw_cfg.gpu_backend, b.to_string(), b);
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("GPU Device Selection");
-                egui::ComboBox::from_id_salt("gpu_sel_combo")
-                    .selected_text(&state.hw_cfg.gpu_selection)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.hw_cfg.gpu_selection,
-                            "auto".to_string(),
-                            "auto",
-                        );
-                        for node in &state.gpu_diag.render_nodes {
-                            ui.selectable_value(
-                                &mut state.hw_cfg.gpu_selection,
-                                node.clone(),
-                                node,
-                            );
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("Translator Backend");
-                egui::ComboBox::from_id_salt("translator_combo")
-                    .selected_text(&state.hw_cfg.translator_backend)
-                    .show_ui(ui, |ui| {
-                        for tb in ["hybrid_aot", "dynamic_jit"] {
-                            ui.selectable_value(
-                                &mut state.hw_cfg.translator_backend,
-                                tb.to_string(),
-                                tb,
-                            );
-                        }
-                    });
-                ui.end_row();
+                slider_row(
+                    ui,
+                    "CPU Cores",
+                    egui::Slider::new(&mut state.hw_cfg.cpu_cores, 1..=host.cores),
+                );
+                slider_row(
+                    ui,
+                    "Memory (MB)",
+                    egui::Slider::new(&mut state.hw_cfg.memory_mb, 512..=host.memory_mb)
+                        .step_by(512.0),
+                );
+                combo_row(
+                    ui,
+                    "Display Resolution",
+                    "res_combo",
+                    &mut state.hw_cfg.resolution,
+                    ["1280x720", "1920x1080", "2560x1440", "3840x2160"].map(String::from),
+                );
+                slider_row(
+                    ui,
+                    "Display DPI",
+                    egui::Slider::new(&mut state.hw_cfg.dpi, 120..=640).step_by(20.0),
+                );
+                slider_row(
+                    ui,
+                    "FPS Limit",
+                    egui::Slider::new(&mut state.hw_cfg.fps_limit, 15..=240),
+                );
+                combo_row(
+                    ui,
+                    "GPU Backend",
+                    "gpu_backend_combo",
+                    &mut state.hw_cfg.gpu_backend,
+                    ["vulkan", "gles", "software_mesa"].map(String::from),
+                );
+                let mut nodes = vec!["auto".to_string()];
+                nodes.extend(state.gpu_diag.render_nodes.iter().cloned());
+                combo_row(
+                    ui,
+                    "GPU Device Selection",
+                    "gpu_sel_combo",
+                    &mut state.hw_cfg.gpu_selection,
+                    nodes,
+                );
+                combo_row(
+                    ui,
+                    "Translator Backend",
+                    "translator_combo",
+                    &mut state.hw_cfg.translator_backend,
+                    ["hybrid_aot", "dynamic_jit"].map(String::from),
+                );
             });
 
         ui.add_space(theme::LG);

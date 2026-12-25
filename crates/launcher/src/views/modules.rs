@@ -1,4 +1,4 @@
-use crate::state::{LauncherState, NavTab};
+use crate::state::LauncherState;
 use crate::theme::{self, DANGER, DANGER_SOFT, SUCCESS, SUCCESS_SOFT, TEXT_MUTED, TEXT_PRIMARY};
 use eframe::egui;
 
@@ -49,11 +49,6 @@ pub fn render_modules_section(ui: &mut egui::Ui, state: &mut LauncherState) {
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::secondary_button(ui, "Install module").clicked() {
-                    state.active_tab = NavTab::Installer;
-                }
-            });
         });
         if state.modules.is_empty() {
             ui.add_space(theme::XS);
@@ -112,6 +107,11 @@ pub fn render_modules_section(ui: &mut egui::Ui, state: &mut LauncherState) {
                             if let Err(e) = state.load_module_system_prop(&m.id) {
                                 state.set_status(true, e.to_string());
                             }
+                        }
+                        if state.module_has_webui(&m.id)
+                            && theme::secondary_button(ui, "WebUI").clicked()
+                        {
+                            state.open_webui(&m.id);
                         }
                     });
                 });

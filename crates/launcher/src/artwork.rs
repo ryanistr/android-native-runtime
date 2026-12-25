@@ -21,18 +21,28 @@ pub struct Artwork {
     pending: Option<Receiver<Loaded>>,
 }
 impl Artwork {
-    pub fn refresh(&mut self, apps: &[AppRecord]) {
+    pub fn refresh(&mut self, apps: &[AppRecord], guest_root: Option<std::path::PathBuf>) {
         self.textures.clear();
         self.labels.clear();
         let paths: Vec<_> = apps
             .iter()
-            .map(|a| (a.package_name.clone(), a.apk_path.clone()))
+            .map(|a| {
+                let path = if a.apk_path.starts_with("/data/") {
+                    guest_root
+                        .as_ref()
+                        .map(|root| root.join(a.apk_path.trim_start_matches('/')))
+                        .unwrap_or_else(|| std::path::PathBuf::from(&a.apk_path))
+                } else {
+                    std::path::PathBuf::from(&a.apk_path)
+                };
+                (a.package_name.clone(), path)
+            })
             .collect();
         let (tx, rx) = mpsc::sync_channel(4);
         self.pending = Some(rx);
         std::thread::spawn(move || {
             for (pkg, path) in paths {
-                let (image, label) = load(Path::new(&path));
+                let (image, label) = load(&path);
                 if image.is_none() && label.is_none() {
                     continue;
                 }
@@ -51,10 +61,10 @@ impl Artwork {
                             self.labels.insert(pkg.clone(), label);
                         }
                         if let Some(img) = img {
-                            self.textures.insert(
-                                pkg,
-                                ctx.load_texture("APK icon", img, TextureOptions::LINEAR),
-                            );
+                            let texture = ctx.load_texture("APK icon", img, TextureOptions::LINEAR);
+                            let now = ctx.input(|i| i.time);
+                            ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(texture.id()), now));
+                            self.textures.insert(pkg, texture);
                         }
                     }
                     Err(mpsc::TryRecvError::Empty) => {

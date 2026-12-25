@@ -59,7 +59,7 @@ fn main() {
 
     if smoke_verify {
         println!(
-            "anr-launcher smoke-test OK: verified all {} views",
+            "anr-launcher smoke-test OK: verified all {} views and the module WebUI window",
             NavTab::ALL.len()
         );
     } else if args.iter().any(|a| a == "--smoke-test") {

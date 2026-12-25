@@ -70,7 +70,8 @@ fn main() {
     };
 
     let daemon = match RootSvcDaemon::bind(listen, upstream) {
-        Ok(d) => d,
+        // Guest apps connect here; SO_PEERCRED still identifies them for policy.
+        Ok(d) => d.with_allowed_uid(None),
         Err(err) => {
             eprintln!("rootsvc: {err}");
             process::exit(err.exit_code().as_i32());

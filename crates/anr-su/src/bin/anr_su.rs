@@ -1,7 +1,7 @@
 use anr_su::client::SuClient;
 use anr_su::error::AnrSuError;
 use runtime_core::exit_codes::ExitCode;
-use runtime_core::proto::SuAuthorizeRequest;
+use runtime_core::proto::{JsonRpcRequest, RpcId, SuAuthorizeRequest};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -151,6 +151,11 @@ fn run() -> Result<i32, AnrSuError> {
     };
 
     let caller_euid = unsafe { libc::geteuid() };
+    let guest = Path::new("/system/bin/init").exists() && Path::new("/dev/anr/rootsvc.sock").exists();
+    if guest && caller_euid != 0 {
+        // The app process cannot elevate; the guest root daemon runs the command.
+        return exec_via_daemon(&client, &cli.profile_id, &full_cmd);
+    }
     if caller_euid != 0 && cli.uid != caller_euid {
         return Err(AnrSuError::PolicyDenied(format!(
             "unprivileged caller (uid {caller_euid}) cannot spoof --uid {}",
@@ -170,7 +175,7 @@ fn run() -> Result<i32, AnrSuError> {
         return Err(AnrSuError::PolicyDenied(auth.reason));
     }
 
-    if Path::new("/system/bin/init").exists() && Path::new("/dev/anr/rootsvc.sock").exists() {
+    if guest {
         let command = if cli.command == "/bin/sh" && !Path::new("/bin/sh").exists() {
             "/system/bin/sh"
         } else {
@@ -185,6 +190,49 @@ fn run() -> Result<i32, AnrSuError> {
     }
 
     Err(AnrSuError::PolicyDenied("Host command dispatch is disabled; root commands run only inside the Android guest.".into()))
+}
+
+fn exec_via_daemon(
+    client: &anr_su::client::SuClient,
+    profile: &str,
+    command: &str,
+) -> Result<i32, AnrSuError> {
+    let request = JsonRpcRequest {
+        jsonrpc: runtime_core::proto::JSONRPC_VERSION.to_string(),
+        id: RpcId::Number(2),
+        method: "su.exec".to_string(),
+        params: serde_json::json!({
+            "command": command,
+            "profile_id": profile,
+        }),
+    };
+    let response = client.call_raw(&request)?;
+    if let Some(error) = response.error {
+        return Err(AnrSuError::RpcError {
+            code: error.code,
+            message: error.message,
+        });
+    }
+    let result = response.result.unwrap_or_default();
+    if result.get("allowed").and_then(serde_json::Value::as_bool) != Some(true) {
+        let reason = result
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("root policy denied");
+        return Err(AnrSuError::PolicyDenied(reason.to_string()));
+    }
+    print!(
+        "{}",
+        result.get("stdout").and_then(serde_json::Value::as_str).unwrap_or("")
+    );
+    eprint!(
+        "{}",
+        result.get("stderr").and_then(serde_json::Value::as_str).unwrap_or("")
+    );
+    Ok(result
+        .get("code")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(-1) as i32)
 }
 
 fn main() {

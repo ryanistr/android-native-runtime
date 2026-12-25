@@ -137,6 +137,105 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+pub(crate) fn transition_progress<T: Copy + Eq + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    key: T,
+    duration: f64,
+) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(id, || (key, now - duration));
+        if entry.0 != key {
+            *entry = (key, now);
+        }
+        entry.1
+    });
+    let t = ((now - start) / duration) as f32;
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    ease_out_cubic(t)
+}
+
+/// Sweeping bar for work whose duration is unknown, such as an Android boot.
+pub fn indeterminate_bar(ui: &Ui, rect: Rect, color: Color32) {
+    ui.ctx().request_repaint();
+    let painter = ui.painter();
+    painter.rect_filled(rect, rect.height() / 2.0, color.linear_multiply(0.16));
+    let cycle = 1.6;
+    let t = (ui.input(|i| i.time) % cycle) / cycle;
+    let tri = (t * 2.0).min(2.0 - t * 2.0).clamp(0.0, 1.0) as f32;
+    let width = rect.width() * 0.3;
+    let x = rect.left() + (rect.width() - width) * tri;
+    painter.rect_filled(
+        Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height())),
+        rect.height() / 2.0,
+        color,
+    );
+}
+
+/// Drag-and-drop target. Returns the dropped files that match `extensions`.
+pub fn drop_zone(ui: &mut Ui, extensions: &[&str]) -> Option<Vec<std::path::PathBuf>> {
+    let matches = |path: &std::path::Path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| extensions.iter().any(|want| ext.eq_ignore_ascii_case(want)))
+    };
+    let hovered: Vec<std::path::PathBuf> = ui
+        .ctx()
+        .input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect());
+    let active = !hovered.is_empty() && hovered.iter().all(|path| matches(path));
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Drop files"));
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        RADIUS,
+        if active { PRIMARY } else { BG_CARD },
+        Stroke::new(if active { 1.5 } else { LINE }, if active { PRIMARY } else { BORDER_SUBTLE }),
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        if active { "Drop to install" } else { "Drag and drop files here" },
+        FontId::proportional(SMALL),
+        if active { INK } else { TEXT_MUTED },
+    );
+    let dropped: Vec<std::path::PathBuf> = ui
+        .ctx()
+        .input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .filter(|path| matches(path))
+        .collect();
+    (!dropped.is_empty()).then_some(dropped)
+}
+
+pub(crate) fn press(response: &Response) -> f32 {
+    let ctx = &response.ctx;
+    let id = response.id.with("release");
+    let now = ctx.input(|i| i.time);
+    if response.enabled() && (response.is_pointer_button_down_on() || response.clicked()) {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        return 1.;
+    }
+    let Some(start) = ctx.data(|d| d.get_temp::<f64>(id)) else {
+        return 0.;
+    };
+    let t = ((now - start) / 0.18) as f32;
+    if t < 1. {
+        ctx.request_repaint();
+    }
+    1. - ease_out_cubic(t)
+}
+
 pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui::Response {
     let size = vec2(52.0, 28.0);
     let sense = if enabled {
@@ -184,7 +283,7 @@ pub fn smooth_toggle(ui: &mut egui::Ui, value: &mut bool, enabled: bool) -> egui
                 Stroke::new(2.0_f32, PRIMARY),
             );
         }
-        let thumb_radius = (rect.height() - 8.0) / 2.0;
+        let thumb_radius = (rect.height() - 8.0) / 2.0 + press(&response) * 1.5;
         let min_x = rect.left() + radius;
         let max_x = rect.right() - radius;
         let thumb_x = min_x + (max_x - min_x) * anim_t;
@@ -236,28 +335,52 @@ pub fn status_badge(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     ui.painter()
         .galley(rect.center() - text.size() / 2., text, fg);
 }
-fn action(ui: &mut Ui, label: &str, color: Color32, primary: bool) -> Response {
+fn action(ui: &mut Ui, label: &str, color: Color32, primary: bool, busy: bool) -> Response {
     let bg = if primary {
         TEXT_PRIMARY
     } else {
         Color32::TRANSPARENT
     };
-    let button = Button::new(RichText::new(label).font(medium(LABEL)).color(color))
+    let text = if busy { Color32::TRANSPARENT } else { color };
+    let button = Button::new(RichText::new(label).font(medium(LABEL)).color(text))
         .wrap_mode(TextWrapMode::Extend)
         .min_size(vec2(TARGET, BUTTON))
         .rounding(BUTTON / 2.);
+    let surface = ui.painter().add(Shape::Noop);
     let response = ui
         .scope(|ui| {
             let v = ui.visuals_mut();
-            v.widgets.inactive.weak_bg_fill = bg;
-            v.widgets.hovered.weak_bg_fill = if primary { SECONDARY } else { BG_ELEVATED };
-            v.widgets.active.weak_bg_fill = if primary { SECONDARY } else { BG_BASE };
+            v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            v.widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
+            v.widgets.active.weak_bg_fill = Color32::TRANSPARENT;
             if primary {
                 v.widgets.inactive.bg_stroke = Stroke::NONE;
             }
-            ui.add(button)
+            ui.add_enabled(!busy, button)
         })
         .inner;
+    let pressure = press(&response);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+        0.12,
+    );
+    let hovered = if primary { SECONDARY } else { BG_ELEVATED };
+    let tint = if primary { INK } else { TEXT_PRIMARY };
+    let fill = lerp_color(lerp_color(bg, hovered, hover), tint, pressure * 0.24);
+    ui.painter().set(
+        surface,
+        Shape::rect_filled(response.rect.shrink(pressure * 1.5), BUTTON / 2., fill),
+    );
+    if busy {
+        Spinner::new().color(color).paint_at(
+            ui,
+            Rect::from_center_size(response.rect.center(), Vec2::splat(20.)),
+        );
+        response.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, false, format!("{label} in progress"))
+        });
+    }
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect.expand(2.),
@@ -268,13 +391,55 @@ fn action(ui: &mut Ui, label: &str, color: Color32, primary: bool) -> Response {
     response
 }
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
-    action(ui, label, INK, true)
+    action(ui, label, INK, true, false)
+}
+pub(crate) fn loading_button(ui: &mut Ui, label: &str, busy: bool, primary: bool) -> Response {
+    action(
+        ui,
+        label,
+        if primary { INK } else { TEXT_PRIMARY },
+        primary,
+        busy,
+    )
 }
 pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
-    action(ui, label, TEXT_PRIMARY, false)
+    action(ui, label, TEXT_PRIMARY, false, false)
 }
 pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
-    action(ui, label, DANGER, false)
+    action(ui, label, DANGER, false, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_action_keeps_size_and_rotates_until_enabled() {
+        let ctx = Context::default();
+        apply_linear_theme(&ctx);
+        let frame = |time, busy| {
+            let mut bounds = Rect::NOTHING;
+            let input = RawInput { time: Some(time), ..Default::default() };
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let response = loading_button(ui, "Import APK", busy, true);
+                    assert_eq!(response.enabled(), !busy);
+                    bounds = response.rect;
+                });
+            });
+            let arc = output.shapes.into_iter().find_map(|shape| match shape.shape {
+                Shape::Path(path) => Some(path.points),
+                _ => None,
+            });
+            (bounds, arc)
+        };
+        let idle = frame(0., false);
+        let starting = frame(0.1, true);
+        let waiting = frame(0.3, true);
+        assert_eq!(idle.0, starting.0);
+        assert_ne!(starting.1.unwrap(), waiting.1.unwrap());
+        assert_eq!(idle, frame(0.6, false));
+    }
 }
 pub fn input(text: &mut String) -> egui::TextEdit<'_> {
     TextEdit::singleline(text)

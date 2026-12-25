@@ -1,5 +1,6 @@
 use application_storage::app_storage::{AppRecord, AppStorageError};
 use application_storage::db::{DbError, StateDb};
+use application_storage::game_storage::{GameStorage, GameStorageError, GameStorageKind, GameStorageRecord};
 use application_storage::layout::{LayoutError, StorageLayout};
 use application_storage::profile::{ProfileError, ProfileKind, ProfileManager, ProfileRecord};
 use application_storage::snapshot::{
@@ -18,7 +19,7 @@ use module_engine::recovery::RecoveryManager;
 use module_engine::registry::{ModuleRecord, ModuleRegistry};
 use module_engine::resolver::{resolve_modules, ModuleNode};
 use module_engine::zip_extract::ZipLimits;
-use package_manager::{sync_pms_library, PackageError, PackageManager, PmsSyncReport};
+use package_manager::{PackageError, PackageManager, PmsSyncReport};
 use root_manager::audit::{AuditEntry, AuditLogger};
 use root_manager::config::RootRuntimeConfig;
 use root_manager::diagnostics::{DiagnosticsEngine, DiagnosticsReport};
@@ -35,10 +36,18 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use translation_cache::{TranslationBackend, TranslationCacheError};
 
+mod package_task;
+pub(crate) use package_task::{PackageAction, PackageTask};
+mod runtime_images;
+pub use runtime_images::{ImageGeneration, DEFAULT_RELEASE_URL};
+pub(crate) use runtime_images::ImageJob;
+
 #[derive(Debug, Error)]
 pub enum LauncherError {
     #[error("storage layout error: {0}")]
     Layout(#[from] LayoutError),
+    #[error("game storage error: {0}")]
+    GameStorage(#[from] GameStorageError),
     #[error("database error: {0}")]
     Db(#[from] DbError),
     #[error("SQLite error: {0}")]
@@ -75,6 +84,36 @@ fn default_translator_backend() -> String {
     "hybrid_aot".to_string()
 }
 
+/// Physical limits of the machine the launcher is running on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostLimits {
+    pub cores: u32,
+    pub memory_mb: u32,
+}
+
+impl HostLimits {
+    pub fn detect() -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(8)
+            .max(1);
+        let memory_mb = fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("MemTotal:"))?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .map(|kb| (kb / 1024) as u32)
+            .unwrap_or(8192)
+            .max(512);
+        Self { cores, memory_mb }
+    }
+}
+
 fn default_gpu_selection() -> String {
     "auto".to_string()
 }
@@ -103,7 +142,7 @@ impl Default for RuntimeHardwareConfig {
             cpu_cores: 8,
             memory_mb: 8192,
             resolution: "1920x1080".to_string(),
-            dpi: 320,
+            dpi: 160,
             translator_backend: default_translator_backend(),
             gpu_selection: default_gpu_selection(),
         }
@@ -121,6 +160,27 @@ impl RuntimeHardwareConfig {
         }
         let raw = fs::read_to_string(path)?;
         Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn for_host(host: &HostLimits) -> Self {
+        Self {
+            cpu_cores: host.cores,
+            memory_mb: host.memory_mb,
+            ..Self::default()
+        }
+    }
+
+    /// Keeps persisted CPU/memory preferences inside what this machine can provide.
+    pub fn clamp_to(&mut self, host: &HostLimits) {
+        self.cpu_cores = self.cpu_cores.clamp(1, host.cores);
+        self.memory_mb = self.memory_mb.clamp(256, host.memory_mb);
+    }
+
+    pub fn display_size(&self) -> (u32, u32) {
+        self.resolution
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .unwrap_or((1920, 1080))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), LauncherError> {
@@ -172,15 +232,15 @@ impl RuntimeHardwareConfig {
     }
 }
 
-/// Sidebar navigation tabs covering all 9 launcher views (F-48..F-56).
+/// Sidebar navigation tabs covering all 8 launcher views (F-48..F-56).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavTab {
     Apps,
     PlayStore,
+    Images,
     Runtime,
     Root,
     Modules,
-    Installer,
     Profiles,
     Diagnostics,
     Recovery,
@@ -190,10 +250,10 @@ impl NavTab {
     pub const ALL: [NavTab; 9] = [
         NavTab::Apps,
         NavTab::PlayStore,
+        NavTab::Images,
         NavTab::Runtime,
         NavTab::Root,
         NavTab::Modules,
-        NavTab::Installer,
         NavTab::Profiles,
         NavTab::Diagnostics,
         NavTab::Recovery,
@@ -203,10 +263,10 @@ impl NavTab {
         match self {
             Self::Apps => "App list",
             Self::PlayStore => "Play Store",
+            Self::Images => "Images",
             Self::Runtime => "Performance",
             Self::Root => "Root access",
             Self::Modules => "Modules",
-            Self::Installer => "Install module",
             Self::Profiles => "Profiles",
             Self::Diagnostics => "Diagnostics",
             Self::Recovery => "Recovery",
@@ -269,6 +329,8 @@ impl RootSettings {
 }
 
 /// Shared launcher state wired directly to all backend crates.
+pub const PLAY_STORE_PACKAGE: &str = "com.android.vending";
+
 pub struct LauncherState {
     pub layout: StorageLayout,
     pub db: StateDb,
@@ -276,10 +338,30 @@ pub struct LauncherState {
     pub root_cfg_path: PathBuf,
     pub hw_cfg: RuntimeHardwareConfig,
     pub hw_cfg_path: PathBuf,
+    pub host: HostLimits,
     pub global_root_enabled: bool,
     pub(crate) android: crate::android::Monitor,
+    pub notifications: Vec<crate::notifications::Notification>,
+    notifications_worker: Option<std::thread::JoinHandle<Result<Vec<crate::notifications::Notification>, String>>>,
+    notifications_next: std::time::Instant,
+    pub(crate) task: Option<PackageTask>,
+    pub(crate) pms_worker: Option<std::thread::JoinHandle<Result<PmsSyncReport, String>>>,
+    pub(crate) pms_worker_profile: String,
+    pub(crate) pms_next: std::time::Instant,
     pub play: crate::playstore::EmbeddedPlay,
+    pub webui: crate::playstore::EmbeddedPlay,
+    pub webui_module: Option<String>,
 
+    pub images: Vec<ImageGeneration>,
+    pub active_image: Option<String>,
+    pub active_image_healthy: bool,
+    pub active_image_mounted: bool,
+    pub last_good_image: Option<String>,
+    pub image_auto_load: bool,
+    pub image_release_url: String,
+    pub image_import_path: String,
+    pub confirm_image_delete: Option<String>,
+    pub(crate) image_job: Option<ImageJob>,
     pub daemon: SharedRuntimeDaemon,
     pub prompt_broker: PromptBroker,
     pub active_tab: NavTab,
@@ -304,6 +386,7 @@ pub struct LauncherState {
     // View input buffers
     pub artwork: crate::artwork::Artwork,
     pub vertical_list: bool,
+    artwork_guest_pid: Option<u32>,
     pub app_stage: usize,
     pub app_search: String,
     pub import_open: bool,
@@ -356,7 +439,13 @@ impl LauncherState {
         root_cfg.save(&root_cfg_path)?;
 
         let hw_cfg_path = RuntimeHardwareConfig::default_path(&layout);
-        let hw_cfg = RuntimeHardwareConfig::load_or_default(&hw_cfg_path)?;
+        let host = HostLimits::detect();
+        let mut hw_cfg = if hw_cfg_path.exists() {
+            RuntimeHardwareConfig::load_or_default(&hw_cfg_path)?
+        } else {
+            RuntimeHardwareConfig::for_host(&host)
+        };
+        hw_cfg.clamp_to(&host);
 
         let daemon_cfg = DaemonConfig {
             profile_id: root_cfg.active_profile.clone(),
@@ -380,9 +469,29 @@ impl LauncherState {
             root_cfg_path,
             hw_cfg,
             hw_cfg_path,
+            host,
             global_root_enabled,
             android: Default::default(),
+            notifications: Vec::new(),
+            notifications_worker: None,
+            notifications_next: std::time::Instant::now(),
+            task: None,
+            pms_worker: None,
+            pms_worker_profile: String::new(),
+            pms_next: std::time::Instant::now(),
             play: Default::default(),
+            webui: Default::default(),
+            webui_module: None,
+            images: Vec::new(),
+            active_image: None,
+            active_image_healthy: false,
+            active_image_mounted: false,
+            last_good_image: None,
+            image_auto_load: true,
+            image_release_url: DEFAULT_RELEASE_URL.to_string(),
+            image_import_path: String::new(),
+            confirm_image_delete: None,
+            image_job: None,
             daemon,
             prompt_broker: PromptBroker::new(),
             active_tab: NavTab::Apps,
@@ -403,6 +512,7 @@ impl LauncherState {
             hook_status_summary: String::new(),
             artwork: Default::default(),
             vertical_list: false,
+            artwork_guest_pid: None,
             app_stage: 0,
             app_search: String::new(),
             import_open: false,
@@ -426,11 +536,56 @@ impl LauncherState {
             prompt_remember: true,
         };
         state.refresh_all()?;
+        state.load_image_prefs();
+        state.auto_select_image();
+        state.refresh_images();
+        if state.active_image.is_none() {
+            state.active_tab = NavTab::Images;
+        }
         Ok(state)
     }
 
     pub fn active_profile_id(&self) -> &str {
         &self.root_cfg.active_profile
+    }
+
+    /// Refreshes the notification strip from the running guest.
+    pub(crate) fn poll_notifications(&mut self) {
+        if let Some(worker) = self
+            .notifications_worker
+            .as_ref()
+            .filter(|worker| worker.is_finished())
+        {
+            let _ = worker;
+            let worker = self.notifications_worker.take().unwrap();
+            match worker.join() {
+                Ok(Ok(list)) => self.notifications = list,
+                Ok(Err(error)) => {
+                    eprintln!("notifications: {error}");
+                    self.notifications.clear();
+                }
+                Err(_) => {
+                    eprintln!("notifications: worker stopped");
+                    self.notifications.clear();
+                }
+            }
+            self.notifications_next = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        }
+        let ready = self
+            .android
+            .last
+            .as_ref()
+            .is_some_and(|status| status.ready);
+        if ready
+            && self.notifications_worker.is_none()
+            && std::time::Instant::now() >= self.notifications_next
+        {
+            let pid = self.android.last.as_ref().map(|status| status.init_pid).unwrap_or(0);
+            self.notifications_worker = Some(std::thread::spawn(move || {
+                let text = crate::notifications::read_guest_log(pid)?;
+                Ok(crate::notifications::latest(&text, 5))
+            }));
+        }
     }
 
     pub fn set_status(&mut self, is_error: bool, msg: impl Into<String>) {
@@ -440,10 +595,18 @@ impl LauncherState {
     pub fn refresh_all(&mut self) -> Result<(), LauncherError> {
         let profile_id = self.root_cfg.active_profile.clone();
 
-        let inventory =
+        let mut inventory =
             PackageManager::new().list_apps(&self.db, &self.layout, Some(&profile_id))?;
+        // Play Store has its own launcher tab; the app list shows ordinary apps only.
+        inventory.retain(|app| app.package_name != PLAY_STORE_PACKAGE);
         if inventory != self.apps {
-            self.artwork.refresh(&inventory);
+            let guest_root = self
+                .android
+                .last
+                .as_ref()
+                .filter(|status| status.ready)
+                .map(|status| PathBuf::from(format!("/proc/{}/root", status.init_pid)));
+            self.artwork.refresh(&inventory, guest_root);
         }
         self.apps = inventory;
         self.vertical_list = self
@@ -499,6 +662,7 @@ impl LauncherState {
             self.root_enabled,
             ext_gms.as_deref(),
         )?);
+        self.refresh_images();
 
         Ok(())
     }
@@ -564,43 +728,11 @@ impl LauncherState {
     // --- F-48 Apps & Games ---
 
     pub fn install_app(&mut self, apk_paths: &[PathBuf]) -> Result<(), LauncherError> {
-        if apk_paths.is_empty() {
-            return Err(LauncherError::Validation("no APK path provided".into()));
-        }
-        let profile_id = self.active_profile_id().to_string();
-        let refs: Vec<&Path> = apk_paths.iter().map(|p| p.as_path()).collect();
-        let res = PackageManager::new().install_app(&self.db, &self.layout, &profile_id, &refs)?;
-        self.refresh_all()?;
-        self.set_status(
-            false,
-            format!(
-                "Imported '{}' v{} ({})",
-                res.record.package_name, res.record.version_name, res.record.abi
-            ),
-        );
-        Ok(())
+        self.run_package(PackageAction::Import, apk_paths)
     }
 
     pub fn update_app(&mut self, apk_paths: &[PathBuf]) -> Result<(), LauncherError> {
-        if apk_paths.is_empty() {
-            return Err(LauncherError::Validation("no APK path provided".into()));
-        }
-        let profile_id = self.active_profile_id().to_string();
-        let refs: Vec<&Path> = apk_paths.iter().map(|p| p.as_path()).collect();
-        let res =
-            PackageManager::new().update_app(&mut self.db, &self.layout, &profile_id, &refs)?;
-        self.refresh_all()?;
-        self.set_status(
-            false,
-            format!(
-                "Updated '{}' ({} -> {}, cache_invalidated={})",
-                res.record.package_name,
-                res.previous_version_code,
-                res.record.version_code,
-                res.cache_invalidated
-            ),
-        );
-        Ok(())
+        self.run_package(PackageAction::Update, apk_paths)
     }
 
     pub fn remove_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
@@ -616,35 +748,82 @@ impl LauncherState {
     }
 
     pub fn launch_app(&mut self, pkg: &str) -> Result<(), LauncherError> {
-        let session = PackageManager::new().launch_app_window(
-            &self.db,
+        self.run_package(PackageAction::Launch(pkg.into()), &[])
+    }
+
+    fn run_package(
+        &mut self,
+        action: PackageAction,
+        paths: &[PathBuf],
+    ) -> Result<(), LauncherError> {
+        let profile = self.active_profile_id().to_owned();
+        let message = action.run(&mut self.db, &self.layout, &profile, paths)?;
+        if !matches!(action, PackageAction::Launch(_)) {
+            self.refresh_all()?;
+        }
+        self.set_status(false, message);
+        Ok(())
+    }
+
+    /// True when the installed module ships a `webroot/index.html`.
+    pub fn module_has_webui(&self, module_id: &str) -> bool {
+        ModuleRegistry::profile_module_dir(
             &self.layout,
             self.active_profile_id(),
-            pkg,
-        )?;
-        self.set_status(
-            false,
-            format!(
-                "Android confirmed activity '{}' on display {}",
-                session.activity, session.display
-            ),
-        );
+            module_id,
+        )
+        .is_ok_and(|dir| dir.join("webroot/index.html").is_file())
+    }
+
+    /// Shows one module WebUI at a time; the display stays until explicitly closed.
+    pub fn open_webui(&mut self, module_id: &str) {
+        if self.webui_module.as_deref() != Some(module_id) {
+            self.webui.stop();
+            self.webui_module = Some(module_id.to_string());
+        }
+    }
+
+    pub fn close_webui(&mut self) {
+        self.webui.stop();
+        self.webui_module = None;
+    }
+
+    pub fn game_storage(
+        &self,
+        package: &str,
+    ) -> Result<Option<GameStorageRecord>, LauncherError> {
+        Ok(GameStorage::new(&self.db).get(package)?)
+    }
+
+    pub fn game_storages(&self) -> Result<Vec<GameStorageRecord>, LauncherError> {
+        Ok(GameStorage::new(&self.db).list()?)
+    }
+
+    pub fn set_game_storage(
+        &mut self,
+        package: &str,
+        root: &Path,
+        folder: &str,
+        kind: GameStorageKind,
+    ) -> Result<(), LauncherError> {
+        let record = GameStorage::new(&self.db).set(package, root, folder, kind)?;
+        std::fs::create_dir_all(record.directory())?;
+        self.set_status(false, format!("Game storage: {}", record.directory().display()));
+        Ok(())
+    }
+
+    pub fn clear_game_storage(&mut self, package: &str) -> Result<(), LauncherError> {
+        if GameStorage::new(&self.db).remove(package)? {
+            self.set_status(false, format!("Removed storage mapping for '{package}'"));
+        }
         Ok(())
     }
 
     pub fn sync_pms(&mut self) -> Result<PmsSyncReport, LauncherError> {
         let profile_id = self.active_profile_id().to_string();
-        let report = sync_pms_library(&self.db, &self.layout, &profile_id, None)?;
+        let report = package_task::sync_pms_live(&self.db, &self.layout, &profile_id)?;
         self.refresh_all()?;
-        self.set_status(
-            false,
-            format!(
-                "Local scan complete · +{} added, {} updated, {} total",
-                report.added.len(),
-                report.updated.len(),
-                report.synced_count
-            ),
-        );
+        self.set_status(false, package_task::sync_message(&report));
         Ok(report)
     }
 
@@ -677,6 +856,7 @@ impl LauncherState {
     // --- F-49 Runtime & Performance Config ---
 
     pub fn save_hardware_config(&mut self) -> Result<(), LauncherError> {
+        self.hw_cfg.clamp_to(&self.host);
         // Validate FPS limit via input-bridge, CPU/memory bounds, and graphics config via graphics-bridge
         let _limiter = FpsLimiter::new(self.hw_cfg.fps_limit)?;
         if !(1..=128).contains(&self.hw_cfg.cpu_cores) {
@@ -953,11 +1133,18 @@ impl LauncherState {
         Ok(())
     }
     pub fn switch_profile(&mut self, id: &str) -> Result<(), LauncherError> {
+        if self.task.is_some() {
+            return Err(LauncherError::Validation(
+                "Wait for the current app operation to finish".into(),
+            ));
+        }
         let record = {
             let mut pm = ProfileManager::new(&mut self.db, &self.layout);
             pm.switch_profile(id)?
         };
         self.play.stop();
+        self.webui.stop();
+        self.webui_module = None;
         self.app_stage = 0;
         self.app_search.clear();
         self.import_open = false;

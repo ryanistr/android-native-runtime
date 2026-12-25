@@ -3,17 +3,165 @@ use super::{
     ModuleStructure, RootPolicyStore,
 };
 use application_storage::images;
+use application_storage::layout::StorageLayout;
 use runtime_core::guest::{self, GuestModules, Provision, Status};
 use serde_json::json;
 use std::{
     fs::{self, File},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 fn boot(error: impl std::fmt::Display) -> CliError {
     CliError::BootFailure(error.to_string())
+}
+
+fn parse_subordinate(text: &str, user: &str) -> Option<u32> {
+    for line in text.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        if name != user {
+            continue;
+        }
+        let id = fields.next()?.parse::<u32>().ok()?;
+        let count = fields.next()?.parse::<u32>().ok()?;
+        if id > 0 && count >= 1 {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn subordinate_ids() -> (u32, u32) {
+    let name = unsafe {
+        let passwd = libc::getpwuid(libc::getuid());
+        if passwd.is_null() {
+            None
+        } else {
+            std::ffi::CStr::from_ptr((*passwd).pw_name)
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        }
+    };
+    let user = name.unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
+    let subuid = fs::read_to_string("/etc/subuid")
+        .ok()
+        .and_then(|text| parse_subordinate(&text, &user))
+        .unwrap_or(100_000);
+    let subgid = fs::read_to_string("/etc/subgid")
+        .ok()
+        .and_then(|text| parse_subordinate(&text, &user))
+        .unwrap_or(100_000);
+    (subuid, subgid)
+}
+
+fn write_provision(runtime: &Path, config: &Provision) -> Result<(), CliError> {
+    let data = serde_json::to_vec(config).map_err(|e| boot(format!("provision.json: {e}")))?;
+    let tmp = runtime.join("provision.json.tmp");
+    fs::write(&tmp, data).map_err(|e| boot(format!("provision.json: {e}")))?;
+    fs::rename(&tmp, runtime.join("provision.json"))
+        .map_err(|e| boot(format!("provision.json: {e}")))?;
+    Ok(())
+}
+
+/// Ensures the active generation is mounted at read-only idmapped loop
+/// mounts. Existing valid mounts (including manually prepared ones) are
+/// reused. Otherwise the helper is run through pkexec; the first invocation
+/// installs a narrowly scoped polkit rule for this user, so later boots mount
+/// silently.
+fn ensure_image_provision(
+    layout: &StorageLayout,
+    runtime: &Path,
+    image_dir: &Path,
+    id: &str,
+) -> Result<Provision, CliError> {
+    let provision_path = runtime.join("provision.json");
+    let mut config: Provision = match fs::read(&provision_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| boot(format!("provision.json: {e}")))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let (subuid, subgid) = subordinate_ids();
+            Provision {
+                system: PathBuf::new(),
+                vendor: PathBuf::new(),
+                subuid,
+                subgid,
+            }
+        }
+        Err(error) => return Err(boot(format!("provision.json: {error}"))),
+    };
+    if config.validate(image_dir).is_ok() {
+        return Ok(config);
+    }
+    let mounts = runtime.join("mounts").join(id);
+    config.system = mounts.join("system");
+    config.vendor = mounts.join("vendor");
+    let data_root = layout
+        .root_dir()
+        .canonicalize()
+        .map_err(|e| boot(format!("runtime data directory: {e}")))?;
+    let installed = PathBuf::from("/usr/local/libexec/anr-runtime-mount");
+    let embedded = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/anr-runtime-mount.sh"
+    ));
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let Some(data_root_text) = data_root.to_str() else {
+        return Err(boot("runtime data directory is not UTF-8"));
+    };
+    let args: Vec<String> = vec![
+        "mount".into(),
+        data_root_text.into(),
+        id.into(),
+        uid.to_string(),
+        gid.to_string(),
+        config.subuid.to_string(),
+        config.subgid.to_string(),
+    ];
+    let installed_current = installed.is_file()
+        && fs::read(&installed).ok().as_deref() == Some(&embedded[..]);
+    let mut command = if installed_current {
+        let mut command = Command::new("pkexec");
+        command.arg(&installed);
+        command
+    } else {
+        let path = runtime.join("anr-runtime-mount.sh");
+        if fs::read(&path).ok().as_deref() != Some(&embedded[..]) {
+            fs::write(&path, embedded).map_err(|e| boot(format!("mount helper: {e}")))?;
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+            .map_err(|e| boot(format!("mount helper: {e}")))?;
+        let mut command = Command::new("pkexec");
+        command.arg("/bin/sh").arg(&path);
+        command
+    };
+    let output = command
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| boot(format!("automatic image mount could not start pkexec: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr.trim();
+        let detail = if detail.is_empty() { stdout.trim() } else { detail };
+        let detail = detail.lines().last().unwrap_or("administrator authorization required");
+        return Err(boot(format!(
+            "automatic image mount failed: {detail}. Activate an image and authorize the mount prompt (or run scripts/anr-runtime-mount.sh as root)."
+        )));
+    }
+    write_provision(runtime, &config)?;
+    config
+        .validate(image_dir)
+        .map_err(|e| boot(format!("image mounts incomplete after setup: {e}")))?;
+    Ok(config)
 }
 
 fn guest_modules(ctx: &CliContext, profile: &str) -> Result<GuestModules, CliError> {
@@ -100,12 +248,7 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
         }
     }
     images::verify(&images, &id).map_err(boot)?;
-    let config: Provision = serde_json::from_slice(
-        &fs::read(runtime.join("provision.json"))
-            .map_err(|e| boot(format!("provision.json: {e}")))?,
-    )
-    .map_err(boot)?;
-    config.validate(&images.join(&id)).map_err(boot)?;
+    let config = ensure_image_provision(&ctx.layout, &runtime, &images.join(&id), &id)?;
     let modules = if rooted {
         guest_modules(ctx, &profile)?
     } else {
@@ -113,8 +256,33 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
     };
     if command == "supervise" {
         let dir = ctx.layout.profile_dir(&profile)?;
-        return guest::supervise(&runtime, &dir, &profile, rooted, config, id, modules)
-            .map_err(boot);
+        let storage: Vec<guest::PerAppStorage> =
+            application_storage::game_storage::GameStorage::new(&ctx.db)
+                .list()
+                .map_err(|e| CliError::Validation(e.to_string()))?
+                .into_iter()
+                .map(|record| {
+                    let source = record.directory();
+                    guest::PerAppStorage {
+                        package: record.package_name,
+                        source,
+                        internal: record.kind
+                            == application_storage::game_storage::GameStorageKind::Internal,
+                    }
+                })
+                .collect();
+        return guest::supervise(
+            &runtime,
+            &dir,
+            &profile,
+            rooted,
+            config,
+            id,
+            modules,
+            &storage,
+            Some(ctx.hw_cfg.cpu_cores),
+        )
+        .map_err(boot);
     }
     let log_path = runtime.join("guest.log");
     let log = File::options()
@@ -139,7 +307,7 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
         .stderr(log)
         .spawn()
         .map_err(boot)?;
-    let deadline = Instant::now() + Duration::from_secs(210);
+    let deadline = Instant::now() + guest::READY_TIMEOUT + Duration::from_secs(60);
     loop {
         if let Some(exit) = child.try_wait()? {
             return Err(boot(format!(
@@ -170,6 +338,15 @@ pub fn start(ctx: &mut CliContext, args: &[String], json_mode: bool) -> Result<(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+#[test]
+fn subordinate_ids_parse_expected_user_only() {
+    let text = "alice:100200:65536\nbob:100000:65536\n";
+    assert_eq!(parse_subordinate(text, "bob"), Some(100000));
+    assert_eq!(parse_subordinate(text, "alice"), Some(100200));
+    assert_eq!(parse_subordinate(text, "carol"), None);
+    assert_eq!(parse_subordinate("bad:0:1\n", "bad"), None);
 }
 
 #[test]

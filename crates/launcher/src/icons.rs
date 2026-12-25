@@ -29,6 +29,12 @@ pub fn navigation(p: &Painter, c: Pos2, tab: NavTab, color: Color32) {
             p.rect_stroke(Rect::from_center_size(xy(0., 0.), Vec2::splat(17.)), 3.5, s);
             line(&[(-3, -5), (5, 0), (-3, 5), (-3, -5)]);
         }
+        NavTab::Images => {
+            for y in [-6, 2, 10] {
+                p.rect_stroke(Rect::from_center_size(xy(0., y as f32), vec2(18., 7.)), 2., s);
+            }
+            line(&[(-7, -6), (-7, -2)]);
+        }
         NavTab::Runtime => {
             line(&[(-11, 0), (-6, 0), (-3, -9), (2, 9), (6, 0), (11, 0)]);
         }
@@ -51,11 +57,6 @@ pub fn navigation(p: &Painter, c: Pos2, tab: NavTab, color: Color32) {
             for y in [0, 5] {
                 line(&[(-10, y), (0, y + 5), (10, y)]);
             }
-        }
-        NavTab::Installer => {
-            line(&[(0, -10), (0, 3)]);
-            line(&[(-5, -2), (0, 3), (5, -2)]);
-            line(&[(-9, 3), (-9, 9), (9, 9), (9, 3)]);
         }
         NavTab::Profiles => {
             circle(0., -4., 3.8);

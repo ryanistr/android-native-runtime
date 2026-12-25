@@ -2,6 +2,7 @@ pub mod container;
 pub mod container_exec;
 pub mod distribution;
 pub mod exit_codes;
+pub mod fd_pass;
 #[cfg(target_os = "linux")]
 pub mod guest;
 pub mod lifecycle;

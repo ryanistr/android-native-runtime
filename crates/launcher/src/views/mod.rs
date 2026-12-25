@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod diagnostics;
+pub mod images;
 pub mod installer;
 pub mod modules;
 pub mod playstore;

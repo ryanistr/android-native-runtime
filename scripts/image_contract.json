@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "android_release": "13",
+  "android_sdk": "33",
+  "build_id": "TQ3A.230901.001",
+  "lineage_release_prefix": "20.0-",
+  "device": "waydroid_x86_64",
+  "fingerprint_prefix": "waydroid/lineage_waydroid_x86_64/waydroid_x86_64:13/TQ3A.230901.001/",
+  "system_properties": [
+    "ro.build.version.release=13",
+    "ro.build.version.sdk=33",
+    "ro.build.id=TQ3A.230901.001",
+    "ro.product.system.brand=waydroid",
+    "ro.product.system.device=waydroid_x86_64"
+  ],
+  "system_property_prefixes": {
+    "ro.lineage.version": "20.0-",
+    "ro.system.build.fingerprint": "waydroid/lineage_waydroid_x86_64/waydroid_x86_64:13/TQ3A.230901.001/"
+  },
+  "vendor_properties": [
+    "ro.product.odm.brand=waydroid",
+    "ro.product.odm.device=waydroid_x86_64"
+  ],
+  "vendor_property_keys": [
+    "ro.odm.product.cpu.abilist",
+    "ro.odm.product.cpu.abilist32",
+    "ro.odm.product.cpu.abilist64"
+  ],
+  "vendor_property_prefixes": {
+    "ro.odm.build.fingerprint": "waydroid/lineage_waydroid_x86_64/waydroid_x86_64:13/TQ3A.230901.001/"
+  },
+  "required_paths": [
+    "system/system/bin/init",
+    "system/system/bin/app_process64",
+    "system/system/bin/app_process32",
+    "system/system/framework/framework.jar",
+    "system/system/framework/services.jar",
+    "system/system/lib64/libandroid_runtime.so",
+    "system/system/etc/ueventd.rc",
+    "vendor/odm/etc/build.prop",
+    "vendor/waydroid.prop"
+  ],
+  "required_zip_entries": {
+    "system/system/framework/framework.jar": ["classes.dex"],
+    "system/system/framework/services.jar": ["classes.dex"]
+  },
+  "ueventd_anchor": "uevent_socket_rcvbuf_size 16M"
+}

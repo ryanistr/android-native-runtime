@@ -4,6 +4,14 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn install_module(state: &mut LauncherState) {
+    let path = PathBuf::from(state.module_zip_input.trim());
+    if let Err(e) = state.install_module_zip(&path) {
+        state.module_install_log = format!("[error] {e}\n");
+        state.set_status(true, e.to_string());
+    }
+}
+
 pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     theme::heading(
         ui,
@@ -12,12 +20,19 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
     );
 
     theme::card(ui, |ui| {
+        if let Some(files) = theme::drop_zone(ui, &["zip"]) {
+            if let Some(path) = files.first() {
+                state.module_zip_input = path.display().to_string();
+                install_module(state);
+            }
+        }
+        ui.add_space(theme::XS);
         ui.horizontal(|ui| {
             ui.label("Module ZIP:");
             ui.add(
                 theme::input(&mut state.module_zip_input)
                     .desired_width((ui.available_width()-theme::XL*6.).max(theme::XL*6.))
-                    .hint_text("/path/to/module.zip"),
+                    .hint_text("Drop a ZIP or browse"),
             );
             if theme::secondary_button(ui, "Browse...").clicked() {
                 if let Some(picked) = pick_file("*.zip") {
@@ -25,18 +40,14 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 } else {
                     state.set_status(
                         true,
-                        "No desktop file picker (zenity/kdialog) available; enter ZIP path directly.",
+                        "No desktop file picker (zenity/kdialog) available; drop the ZIP here.",
                     );
                 }
             }
         });
         ui.add_space(theme::XS);
         if theme::primary_button(ui, "Validate and install").clicked() {
-            let path = PathBuf::from(state.module_zip_input.trim());
-            if let Err(e) = state.install_module_zip(&path) {
-                state.module_install_log = format!("[error] {e}\n");
-                state.set_status(true, e.to_string());
-            }
+            install_module(state);
         }
     });
 
@@ -62,6 +73,32 @@ pub fn render(ui: &mut egui::Ui, state: &mut LauncherState) {
                 .interactive(false),
         );
     });
+}
+
+pub(super) fn pick_directory() -> Option<String> {
+    if let Ok(out) = Command::new("zenity")
+        .args(["--file-selection", "--directory"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    if let Ok(out) = Command::new("kdialog")
+        .args(["--getexistingdirectory", "."])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn pick_file(filter: &str) -> Option<String> {

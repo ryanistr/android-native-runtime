@@ -29,7 +29,7 @@ impl Default for RuntimeHardwareConfig {
             cpu_cores: 8,
             memory_mb: 8192,
             resolution: "1920x1080".to_string(),
-            dpi: 320,
+            dpi: 160,
             spoof_play_integrity: true,
         }
     }

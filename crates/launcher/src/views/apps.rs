@@ -1,12 +1,41 @@
 //! App ribbon and focused stage inspired by AZenith ZXGameSpace (e574fdf).
 use crate::{
     icons,
-    state::{LauncherState, NavTab},
+    state::{LauncherState, NavTab, PackageAction},
     theme::{self, *},
 };
 use eframe::egui::{self, *};
 use package_manager::PackageManager;
 use std::path::PathBuf;
+
+fn package_button(
+    ui: &mut Ui,
+    state: &mut LauncherState,
+    action: PackageAction,
+    paths: &[PathBuf],
+) {
+    let (label, primary) = match action {
+        PackageAction::Launch(_) => ("Launch", true),
+        PackageAction::Import => ("Import APK", true),
+        PackageAction::Update => ("Update existing", false),
+        PackageAction::Scan => ("Rescan files", false),
+        PackageAction::Refresh => ("Refresh", false),
+    };
+    let busy = state
+        .task
+        .as_ref()
+        .is_some_and(|task| task.action == action);
+    ui.add_enabled_ui(
+        (state.task.is_none() || busy) && !state.android.restarting(),
+        |ui| {
+            if theme::loading_button(ui, label, busy, primary).clicked() {
+                state.start_package(action, paths.to_vec());
+                ui.ctx().request_repaint();
+            }
+        },
+    );
+}
+
 fn importer(ui: &mut Ui, state: &mut LauncherState) {
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -20,33 +49,38 @@ fn importer(ui: &mut Ui, state: &mut LauncherState) {
                 if theme::secondary_button(ui, "Close").clicked() {
                     state.import_open = false;
                 }
-                if theme::secondary_button(ui, "Rescan files").clicked() {
-                    if let Err(e) = state.sync_pms() {
-                        state.set_status(true, e.to_string());
-                    }
-                }
+                package_button(ui, state, PackageAction::Scan, &[]);
             });
         });
         ui.add_space(theme::SM);
-        ui.columns(2, |cols| {
-            for (col, label, value, hint) in [
-                (0, "Base APK", &mut state.app_apk_input, "/path/to/base.apk"),
-                (
-                    1,
-                    "Split APKs",
-                    &mut state.app_splits_input,
-                    "Optional, separated by commas",
-                ),
-            ] {
-                let ui = &mut cols[col];
-                ui.label(egui::RichText::new(label).font(theme::medium(theme::SMALL)));
-                ui.add(
-                    theme::input(value)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(hint),
-                );
+        if let Some(files) = theme::drop_zone(ui, &["apk"]) {
+            let (base, splits) = partition_apks(files);
+            if let Some(base) = base {
+                state.app_apk_input = base.display().to_string();
+                state.app_splits_input = splits
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let paths = parse_apk_inputs(&state.app_apk_input, &state.app_splits_input);
+                state.start_package(PackageAction::Import, paths);
             }
-        });
+        }
+        let chosen = parse_apk_inputs(&state.app_apk_input, &state.app_splits_input);
+        if !chosen.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    chosen
+                        .iter()
+                        .filter_map(|path| path.file_name())
+                        .map(|name| name.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+                .size(theme::SMALL)
+                .color(TEXT_MUTED),
+            );
+        }
         ui.add_space(theme::SM);
         ui.horizontal(|ui| {
             let paths = parse_apk_inputs(&state.app_apk_input, &state.app_splits_input);
@@ -56,26 +90,30 @@ fn importer(ui: &mut Ui, state: &mut LauncherState) {
                 } else {
                     state.set_status(
                         true,
-                        "No file selected. Enter a path or use Zenity or KDialog.",
+                        "No file selected. Drop an APK or use Zenity or KDialog.",
                     );
                 }
             }
             ui.add_enabled_ui(!state.app_apk_input.trim().is_empty(), |ui| {
-                if theme::primary_button(ui, "Import APK").clicked() {
-                    if let Err(e) = state.install_app(&paths) {
-                        state.set_status(true, e.to_string());
-                    }
-                }
-                if theme::secondary_button(ui, "Update existing").clicked() {
-                    if let Err(e) = state.update_app(&paths) {
-                        state.set_status(true, e.to_string());
-                    }
-                }
+                package_button(ui, state, PackageAction::Import, &paths);
+                package_button(ui, state, PackageAction::Update, &paths);
             });
         });
     });
 
     ui.add_space(theme::LG);
+}
+
+fn partition_apks(
+    mut files: Vec<std::path::PathBuf>,
+) -> (Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    files.retain(|path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+    });
+    let base = files.first().cloned();
+    (base, files.drain(1..).collect())
 }
 fn remove_dialog(ui: &mut Ui, state: &mut LauncherState) {
     if let Some(package) = state.confirm_remove.clone() {
@@ -88,7 +126,13 @@ fn remove_dialog(ui: &mut Ui, state: &mut LauncherState) {
                     if theme::secondary_button(ui, "Cancel").clicked() {
                         state.confirm_remove = None;
                     }
-                    if theme::danger_button(ui, "Delete files").clicked() {
+                    if ui
+                        .add_enabled_ui(state.task.is_none(), |ui| {
+                            theme::danger_button(ui, "Delete files")
+                        })
+                        .inner
+                        .clicked()
+                    {
                         state.confirm_remove = None;
                         if let Err(e) = state.remove_app(&package) {
                             state.set_status(true, e.to_string());
@@ -116,7 +160,6 @@ fn parse_apk_inputs(base: &str, splits: &str) -> Vec<PathBuf> {
 
 fn name(pkg: &str) -> String {
     match pkg {
-        "com.android.vending" => return "Play Store".into(),
         "com.google.android.gms" => return "Google Play Services".into(),
         "io.github.vvb2060.keyattestation" => return "Key Attestation".into(),
         _ => {}
@@ -131,9 +174,7 @@ fn name(pkg: &str) -> String {
 fn display_name(state: &LauncherState, pkg: &str) -> String {
     if matches!(
         pkg,
-        "com.android.vending"
-            | "com.google.android.gms"
-            | "io.github.vvb2060.keyattestation"
+        "com.google.android.gms" | "io.github.vvb2060.keyattestation"
     ) {
         return name(pkg);
     }
@@ -179,36 +220,13 @@ fn waves(ui: &Ui, r: Rect) {
     }
 }
 
-fn transition_progress<T: Copy + Eq + Send + Sync + 'static>(
-    ctx: &egui::Context,
-    id: egui::Id,
-    key: T,
-    duration: f64,
-) -> f32 {
-    let now = ctx.input(|i| i.time);
-    let start = ctx.data_mut(|d| {
-        let entry = d.get_temp_mut_or_insert_with(id, || (key, now - duration));
-        if entry.0 != key {
-            *entry = (key, now);
-        }
-        entry.1
-    });
-    let elapsed = (now - start).max(0.0);
-    let t = (elapsed / duration) as f32;
-    if t < 1.0 {
-        ctx.request_repaint();
-    }
-    theme::ease_out_cubic(t)
-}
-
 fn stage_transition(ctx: &egui::Context, stage: usize) -> (f32, f32) {
     const DURATION: f64 = 0.16;
     let now = ctx.input(|i| i.time);
     let (dir, start) = ctx.data_mut(|d| {
-        let entry = d.get_temp_mut_or_insert_with(
-            egui::Id::new("apps_stage_transition"),
-            || (stage, 1.0_f32, now - DURATION),
-        );
+        let entry = d.get_temp_mut_or_insert_with(egui::Id::new("apps_stage_transition"), || {
+            (stage, 1.0_f32, now - DURATION)
+        });
         if entry.0 != stage {
             let dir = if stage > entry.0 { 1.0_f32 } else { -1.0_f32 };
             *entry = (stage, dir, now);
@@ -232,6 +250,8 @@ fn tile(
 ) -> Response {
     let size = if selected { 82. } else { 58. };
     let (r, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let pressure = theme::press(&response);
+    let r = r.shrink(pressure * 2.);
     let icon_rect = r;
     let sel_t = ui.ctx().animate_bool(response.id.with("sel"), selected);
     let hover_t = ui
@@ -262,7 +282,17 @@ fn tile(
 
 fn draw_icon(ui: &Ui, r: Rect, art: Option<&TextureHandle>) {
     if let Some(texture) = art {
-        Image::new(texture).rounding(10.).paint_at(ui, r);
+        let start = ui.ctx().data(|d| d.get_temp::<f64>(Id::new(texture.id())));
+        let reveal = start.map_or(1., |start| {
+            ease_out_cubic(((ui.input(|i| i.time) - start) / 0.16) as f32)
+        });
+        if reveal < 1. {
+            ui.ctx().request_repaint();
+        }
+        Image::new(texture)
+            .tint(Color32::WHITE.linear_multiply(reveal))
+            .rounding(10.)
+            .paint_at(ui, r.shrink((1. - reveal) * 2.));
     } else {
         icons::navigation(ui.painter(), r.center(), NavTab::Apps, TEXT_MUTED);
     }
@@ -292,8 +322,11 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
                 Layout::top_down(Align::LEFT),
                 |ui| {
                     ui.add(
-                        Label::new(RichText::new(display_name(state, &app.package_name)).font(medium(BODY)))
-                            .truncate(),
+                        Label::new(
+                            RichText::new(display_name(state, &app.package_name))
+                                .font(medium(BODY)),
+                        )
+                        .truncate(),
                     );
                     ui.add(
                         Label::new(
@@ -321,11 +354,12 @@ fn vertical(ui: &mut Ui, state: &mut LauncherState) {
             {
                 state.app_stage = if state.app_stage == i + 1 { 0 } else { i + 1 };
             }
-            if theme::primary_button(ui, "Launch").clicked() {
-                if let Err(e) = state.launch_app(&app.package_name) {
-                    state.set_status(true, e.to_string());
-                }
-            }
+            package_button(
+                ui,
+                state,
+                PackageAction::Launch(app.package_name.clone()),
+                &[],
+            );
         });
         let row_rect = row_resp.response.rect.expand2(vec2(XS, 2.));
         let is_selected = state.app_stage == i + 1;
@@ -379,6 +413,7 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
             if theme::primary_button(ui, "Import APK").clicked() {
                 state.import_open = !state.import_open;
             }
+            package_button(ui, state, PackageAction::Refresh, &[]);
             if theme::secondary_button(ui, "Profiles").clicked() {
                 state.active_tab = NavTab::Profiles;
             }
@@ -417,8 +452,12 @@ pub fn render(ui: &mut Ui, state: &mut LauncherState) {
     if state.active_profile_id() != profile {
         return;
     }
+    let open = transition_progress(ui.ctx(), Id::new("import_panel"), state.import_open, 0.16);
     if state.import_open {
-        importer(ui, state);
+        ui.scope(|ui| {
+            ui.set_opacity(0.35 + 0.65 * open);
+            importer(ui, state);
+        });
     }
     let mode_eased = transition_progress(
         ui.ctx(),
@@ -474,13 +513,7 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                     } else {
                         display_name(state, title)
                     };
-                    let response = tile(
-                        ui,
-                        &label,
-                        icon,
-                        state.artwork.get(title),
-                        selected,
-                    );
+                    let response = tile(ui, &label, icon, state.artwork.get(title), selected);
                     if selected
                         && ui.input(|i| {
                             i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::ArrowRight)
@@ -565,17 +598,21 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                     .color(SECONDARY),
             );
             ui.add(
-                Label::new(RichText::new(display_name(state, &app.package_name)).font(medium(DISPLAY))).truncate(),
+                Label::new(
+                    RichText::new(display_name(state, &app.package_name)).font(medium(DISPLAY)),
+                )
+                .truncate(),
             );
             ui.add(Label::new(RichText::new(&app.package_name).color(TEXT_MUTED)).truncate())
                 .on_hover_text(&app.package_name);
             ui.add_space(SM);
             ui.horizontal(|ui| {
-                if theme::primary_button(ui, "Launch").clicked() {
-                    if let Err(err) = state.launch_app(&app.package_name) {
-                        state.set_status(true, err.to_string());
-                    }
-                }
+                package_button(
+                    ui,
+                    state,
+                    PackageAction::Launch(app.package_name.clone()),
+                    &[],
+                );
                 if theme::secondary_button(ui, "Shortcut").clicked() {
                     if let Err(err) = state.generate_desktop_shortcut(&app.package_name) {
                         state.set_status(true, err.to_string());
@@ -652,6 +689,7 @@ fn render_tiles(ui: &mut Ui, state: &mut LauncherState) {
                     if hover_t > 0.0 && hover_t < 1.0 {
                         ui.ctx().request_repaint();
                     }
+                    let r = r.shrink(press(&response) * 2.);
                     let fill = theme::lerp_color(BG_CARD, BG_ELEVATED, hover_t);
                     let p = ui.painter();
                     p.rect(r, 12., fill, Stroke::new(LINE, BORDER_SUBTLE));
@@ -714,7 +752,7 @@ fn management(
                 }
             }
             if theme::danger_button(ui, "Remove").clicked() {
-                state.confirm_remove = Some(app.package_name);
+                state.confirm_remove = Some(app.package_name.clone());
             }
         });
         ui.label(
@@ -733,4 +771,63 @@ fn management(
                 .unwrap_or("another profile")
         ));
     }
+    ui.add_space(SM);
+    match state.game_storage(&app.package_name) {
+        Ok(Some(record)) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Storage: {}", record.directory().display()))
+                        .size(SMALL)
+                        .color(TEXT_MUTED),
+                );
+                if theme::secondary_button(ui, "Open folder").clicked() {
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(record.directory())
+                        .spawn();
+                }
+                if theme::secondary_button(ui, "Change…").clicked() {
+                    move_game_storage(ui, state, &app.package_name, &record.folder);
+                }
+                if theme::secondary_button(ui, "Reset").clicked() {
+                    if let Err(error) = state.clear_game_storage(&app.package_name) {
+                        state.set_status(true, error.to_string());
+                    }
+                }
+            });
+        }
+        Ok(None) => {
+            if theme::secondary_button(ui, "Move storage…").clicked() {
+                let folder = display_name(state, &app.package_name).replace(['/', '\\'], "-");
+                move_game_storage(ui, state, &app.package_name, &folder);
+            }
+        }
+        Err(error) => state.set_status(true, error.to_string()),
+    }
+}
+
+fn move_game_storage(ui: &Ui, state: &mut LauncherState, package: &str, folder: &str) {
+    let picked = std::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=Select a folder for this game's storage",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|path| !path.is_empty());
+    let Some(root) = picked else {
+        state.set_status(true, "No folder selected.");
+        return;
+    };
+    if let Err(error) = state.set_game_storage(
+        package,
+        std::path::Path::new(&root),
+        folder,
+        application_storage::game_storage::GameStorageKind::External,
+    ) {
+        state.set_status(true, error.to_string());
+    }
+    ui.ctx().request_repaint();
 }
