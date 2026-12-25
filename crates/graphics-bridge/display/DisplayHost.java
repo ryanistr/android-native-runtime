@@ -19,6 +19,7 @@ import android.view.MotionEvent;
 import android.view.KeyEvent;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileChannel;
 import java.lang.reflect.Method;
 
@@ -82,6 +83,8 @@ public final class DisplayHost {
     private final android.content.Context appContext;
     private String lastForeground;
     private String pinPackage;
+    private String monitorPackage;
+    private boolean sawTask;
     private volatile boolean foreignForeground;
     private Object taskService;
     private java.lang.reflect.Method getTasks;
@@ -128,6 +131,7 @@ public final class DisplayHost {
     private DisplayHost(Context ctx, int width, int height, int dpi) throws Exception {
         this.appContext = ctx;
         this.pinPackage = System.getenv("ANR_PIN_PACKAGE");
+        this.monitorPackage = System.getenv("ANR_MONITOR_PACKAGE");
         this.width = width;
         this.height = height;
         this.dpi = dpi;
@@ -179,6 +183,53 @@ public final class DisplayHost {
         }
         handler.postDelayed(livenessCheck, 1000);
         startForegroundWatch();
+        if (monitorPackage != null && !monitorPackage.isEmpty()) {
+            Thread monitor = new Thread(this::monitorErrors, "anr-app-monitor");
+            monitor.setDaemon(true);
+            monitor.start();
+        }
+    }
+
+    // An ANR or crash dialog is a system window above the app task; the task
+    // remains present, so close the session explicitly instead of leaving a
+    // frozen or empty Wayland window floating.
+    private void monitorErrors() {
+        String notResponding = "Application Not Responding: " + monitorPackage;
+        String appError = "Application Error: " + monitorPackage;
+        while (!closed) {
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException error) {
+                return;
+            }
+            if (closed) return;
+            try {
+                Process process = new ProcessBuilder(
+                        "/system/bin/sh", "-c",
+                        "timeout 1 /system/bin/dumpsys window windows")
+                        .redirectErrorStream(true).start();
+                boolean found = false;
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (line.contains(notResponding) || line.contains(appError)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                process.destroy();
+                if (found) {
+                    System.err.println("ANR_APP_ERROR=" + monitorPackage);
+                    System.err.flush();
+                    fail("application not responding or crashed",
+                         new IOException("error dialog for " + monitorPackage));
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     // Root helpers receive task-stack change callbacks on the binder pool and
@@ -242,11 +293,18 @@ public final class DisplayHost {
         try {
             java.util.List<?> tasks = (java.util.List<?>)
                     getTasks.invoke(taskService, 20, false, false, id);
-            if (tasks == null || tasks.isEmpty()) return;
+            if (tasks == null || tasks.isEmpty()) {
+                if (sawTask && monitorPackage != null && !monitorPackage.isEmpty()) {
+                    fail("application task ended",
+                         new IOException("no tasks remain on display " + id));
+                }
+                return;
+            }
             Object top = tasks.get(0);
             Object component = taskField(top, "topActivity");
             Object taskId = taskField(top, "taskId");
             if (!(component instanceof android.content.ComponentName) || taskId == null) return;
+            sawTask = true;
             String pkg = ((android.content.ComponentName) component).getPackageName();
             boolean foreign = pinPackage != null && !pinPackage.isEmpty()
                     && !pinPackage.equals(pkg);

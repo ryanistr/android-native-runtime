@@ -1,8 +1,26 @@
 # Android Native Runtime
 
-**Experimental Linux x86-64 host tools. ANR cannot boot Android or run games yet.** The goal is a standalone compatibility runtime that owns a shared Android userspace, translates ARM64 locally and presents accelerated desktop windows. See the [source audit](docs/EXECUTION_AUDIT.md), [current readiness](docs/READINESS.md) and [local execution decision](docs/adr/ADR-0006-local-runtime.md).
+**Experimental Linux x86-64 Android runtime.** ANR boots a persistent headless Android
+13 x86-64 guest, embeds the Play Store and routes launched apps into native Wayland
+windows, provisions read-only idmapped images, and syncs launchable Android apps into
+the launcher library. Live Android boot, Play Store rendering, HSR launch routing,
+app-list sync, crash/ANR window cleanup and the user installer are verified on a
+prepared baseline; official Play Integrity verdicts, game/FPS validation and
+distributable image release assets remain open. See the [source audit](docs/EXECUTION_AUDIT.md),
+[current readiness](docs/READINESS.md), [resume notes](docs/RESUME.md) and
+[local execution decision](docs/adr/ADR-0006-local-runtime.md).
 
-The CLI and launcher Images tab stage, select, unload, import and release-download [pinned filesystem images](docs/PROVISIONING.md) and automatically prepare their idmapped mounts on boot; the CLI also imports signed APKs into a local library and manages host policy. The egui launcher displays supported raster APK icons with a fallback, tiles or a vertical list, and named local profiles. Sharing grants library visibility only. An Android user, Google login, game save isolation and live Package Manager transactions all require further work. The old external launch path and device bindings are retired. Legacy grants do not transfer.
+The CLI and launcher Images tab stage, select, unload, import and release-download
+[pinned filesystem images](docs/PROVISIONING.md) and automatically prepare their
+idmapped mounts on boot; the CLI also imports signed APKs into a local library and
+manages host policy. The egui launcher displays adaptive/raster APK icons, tiles or a
+vertical list, an embedded Play Store, native app windows, module WebUI, notifications
+and named local profiles. Root/Zygisk module compatibility is guest-scoped; external
+images and the ARM64 translator overlay are caller-supplied and not redistributed.
+`install.sh` installs a per-user desktop entry and launcher from a checkout or source
+archive. Remaining gaps and next steps are tracked in [RESUME.md](docs/RESUME.md) and
+[READINESS.md](docs/READINESS.md). The old external launch path and device bindings are
+retired. Legacy grants do not transfer.
 
 ## Reproduce the host checks
 

@@ -677,6 +677,8 @@ fn run_session(
     }
     if package == VENDING_PACKAGE {
         command.env("ANR_PIN_PACKAGE", package);
+    } else {
+        command.env("ANR_MONITOR_PACKAGE", package);
     }
     command.process_group(0);
     // SAFETY: the closure runs in the forked child before exec and only moves
